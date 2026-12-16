@@ -16,6 +16,7 @@ import {
   reverseTransaction,
   verifyTransferTransaction,
 } from '../services/financeService.js';
+import { generateReceiptF4PdfBuffer } from '../services/pdfReceiptService.js';
 
 const router = Router();
 
@@ -838,6 +839,97 @@ router.post('/kwitansi/:id/reprint', requireAuth, requirePermission('kwitansi:pr
     keterangan: `Cetak ulang kwitansi ${kw.no_kwitansi} (cetakan ke-${nextCount}, tidak membuat transaksi baru)`,
   });
   res.json({ cetak_count: nextCount });
+});
+
+// True Pixel-Perfect F4 PDF Receipt (215mm x 330mm Portrait, 2 Copies: Orang Tua + ARSIP)
+router.get('/kwitansi/:id/pdf', requireAuth, requirePermission('kwitansi:view'), async (req: AuthedRequest, res) => {
+  try {
+    const db = await getDb();
+    const kw = await db.get<any>(
+      `SELECT kw.*, s.nis, s.nama_lengkap as siswa_nama, k.nama_kelas,
+              u.kode as unit_kode, u.nama as unit_nama, u.alamat as unit_alamat, u.telepon as unit_telepon, u.logo_url as unit_logo_url,
+              ta.nama as tahun_ajaran, op.nama_lengkap as petugas_nama
+       FROM kwitansi kw
+       JOIN master_siswa s ON s.id = kw.siswa_id
+       LEFT JOIN data_kelas k ON k.id = s.kelas_id
+       JOIN master_unit u ON u.id = kw.unit_id
+       JOIN master_tahun_ajaran ta ON ta.id = kw.tahun_ajaran_id
+       JOIN master_pengguna op ON op.id = kw.diterbitkan_oleh
+       WHERE kw.id = ?`,
+      [req.params.id]
+    );
+    if (!kw) {
+      res.status(404).json({ error: 'Kwitansi tidak ditemukan.' });
+      return;
+    }
+
+    if (req.user!.role_code === 'ORANG_TUA') {
+      const owned = await db.get(
+        `SELECT 1 FROM master_relasi_orang_tua r
+         JOIN master_orang_tua ot ON ot.id = r.orang_tua_id
+         WHERE ot.user_id = ? AND r.siswa_id = ?`,
+        [req.user!.id, kw.siswa_id]
+      );
+      if (!owned) {
+        res.status(403).json({ error: 'Anda tidak memiliki akses ke kwitansi siswa ini.' });
+        return;
+      }
+    }
+
+    if (req.query.print === '1') {
+      const nextCount = Number(kw.cetak_count || 1) + 1;
+      await db.run(`UPDATE kwitansi SET cetak_count = ? WHERE id = ?`, [nextCount, kw.id]);
+      kw.cetak_count = nextCount;
+      await writeAuditLog(db, {
+        user: req.user,
+        aksi: 'PRINT_PDF_KWITANSI',
+        modul: 'KWITANSI',
+        record_id: kw.id,
+        data_sesudah: { no_kwitansi: kw.no_kwitansi, cetak_count: nextCount },
+        keterangan: `Cetak PDF F4 kwitansi ${kw.no_kwitansi} (cetakan ke-${nextCount})`,
+      });
+    }
+
+    const settings = await db.get<any>(`SELECT * FROM master_pengaturan LIMIT 1`);
+    let allocations: any[] = [];
+    let methods: any[] = [];
+    let tabunganDetail: any = null;
+
+    if (kw.transaksi_id) {
+      allocations = await db.query<any>(
+        `SELECT a.*, t.periode_label, jp.nama as jenis_nama, ta.nama as ta_tagihan
+         FROM alokasi_pembayaran a
+         JOIN tagihan t ON t.id = a.tagihan_id
+         JOIN master_jenis_pembayaran jp ON jp.id = t.jenis_pembayaran_id
+         JOIN master_tahun_ajaran ta ON ta.id = a.tahun_ajaran_tagihan_id
+         WHERE a.transaksi_id = ?`,
+        [kw.transaksi_id]
+      );
+      methods = await db.query<any>(`SELECT * FROM transaksi_metode WHERE transaksi_id = ?`, [kw.transaksi_id]);
+    } else if (kw.tabungan_mutasi_id) {
+      tabunganDetail = await db.get<any>(`SELECT * FROM tabungan_mutasi WHERE id = ?`, [kw.tabungan_mutasi_id]);
+    }
+
+    const baseUrl = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const verifyUrl = `${baseUrl}/?verify=${kw.verify_token}`;
+
+    const pdfBuf = await generateReceiptF4PdfBuffer({
+      kwitansi: kw,
+      yayasan: settings,
+      allocations,
+      methods,
+      tabungan_detail: tabunganDetail,
+      verify_url: verifyUrl,
+    });
+
+    const safeFile = `Kwitansi_${String(kw.no_kwitansi).replace(/[^A-Za-z0-9_-]/g, '_')}.pdf`;
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${safeFile}"`);
+    res.send(pdfBuf);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ============================================================================
