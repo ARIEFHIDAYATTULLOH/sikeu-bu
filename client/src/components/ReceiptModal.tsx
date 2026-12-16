@@ -18,6 +18,444 @@ interface Props {
   onClose: () => void;
 }
 
+function terbilang(n: number): string {
+  const num = Math.floor(Math.abs(Number(n) || 0));
+  if (num === 0) return 'Nol Rupiah';
+  const satuan = ['', 'Satu', 'Dua', 'Tiga', 'Empat', 'Lima', 'Enam', 'Tujuh', 'Delapan', 'Sembilan', 'Sepuluh', 'Sebelas'];
+  const convert = (x: number): string => {
+    if (x < 12) return satuan[x];
+    if (x < 20) return `${satuan[x - 10]} Belas`;
+    if (x < 100) return `${satuan[Math.floor(x / 10)]} Puluh ${convert(x % 10)}`.trim();
+    if (x < 200) return `Seratus ${convert(x - 100)}`.trim();
+    if (x < 1000) return `${satuan[Math.floor(x / 100)]} Ratus ${convert(x % 100)}`.trim();
+    if (x < 2000) return `Seribu ${convert(x - 1000)}`.trim();
+    if (x < 1000000) return `${convert(Math.floor(x / 1000))} Ribu ${convert(x % 1000)}`.trim();
+    if (x < 1000000000) return `${convert(Math.floor(x / 1000000))} Juta ${convert(x % 1000000)}`.trim();
+    return `${convert(Math.floor(x / 1000000000))} Miliar ${convert(x % 1000000000)}`.trim();
+  };
+  return `${convert(num).replace(/\s+/g, ' ').trim()} Rupiah`;
+}
+
+function escapeHtml(str: any): string {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildF4ReceiptHtml(data: any, cetakCount: number): string {
+  const { kwitansi: kw, yayasan, allocations = [], methods = [], tabungan_detail, qr_data_url } = data;
+  const origin = window.location.origin;
+  const logoBuUrl = `${origin}/logo-bu.png`;
+  const unitLogoUrl = kw.unit_logo_url || '';
+  const yayasanName = yayasan?.nama_yayasan || 'YAYASAN KELUARGA MUSLIM (BUSTANUL ULUM)';
+  const alamat = kw.unit_alamat || yayasan?.alamat || '';
+  const telepon = kw.unit_telepon || yayasan?.telepon || '';
+  const isTabungan = kw.tipe === 'TABUNGAN';
+  const metodeText = methods.length > 0 ? methods.map((m: any) => `${m.metode} (${formatRp(m.nominal)})`).join(' + ') : '';
+  const terbilangText = terbilang(kw.total_nominal);
+
+  const rowsHtml =
+    isTabungan && tabungan_detail
+      ? `<tr>
+           <td class="cell bold">${escapeHtml(tabungan_detail.jenis_mutasi)} TABUNGAN</td>
+           <td class="cell">${escapeHtml(tabungan_detail.keterangan || tabungan_detail.no_mutasi)}</td>
+           <td class="cell right mono bold">${escapeHtml(formatRp(kw.total_nominal))}</td>
+         </tr>`
+      : allocations.length > 0
+      ? allocations
+          .map(
+            (a: any) => `<tr>
+           <td class="cell bold">${escapeHtml(a.jenis_nama)}</td>
+           <td class="cell">${escapeHtml(a.periode_label)} <span class="muted">(${escapeHtml(a.ta_tagihan)})</span></td>
+           <td class="cell right mono bold">${escapeHtml(formatRp(a.nominal_dialokasikan))}</td>
+         </tr>`
+          )
+          .join('')
+      : `<tr>
+           <td class="cell bold">Pembayaran Pendidikan</td>
+           <td class="cell">${escapeHtml(kw.tahun_ajaran)}</td>
+           <td class="cell right mono bold">${escapeHtml(formatRp(kw.total_nominal))}</td>
+         </tr>`;
+
+  const renderCopyHtml = (copyLabel: string, isArchive: boolean) => `
+    <div class="receipt-card">
+      ${isArchive ? `<div class="watermark watermark-arsip"><span>ARSIP</span></div>` : ''}
+      ${kw.status === 'CANCELLED' ? `<div class="watermark watermark-cancel"><span>DIBATALKAN</span></div>` : ''}
+
+      <div class="header">
+        <div class="brand">
+          <div class="logo-box"><img src="${logoBuUrl}" alt="Logo Bustanul Ulum" /></div>
+          ${unitLogoUrl ? `<div class="logo-box logo-unit"><img src="${unitLogoUrl}" alt="Logo Unit" /></div>` : ''}
+          <div>
+            <div class="org-name">${escapeHtml(yayasanName)}</div>
+            <div class="unit-name">${escapeHtml(kw.unit_nama)}</div>
+            <div class="org-addr">${escapeHtml(alamat)}${telepon ? ` • Telp: ${escapeHtml(telepon)}` : ''}</div>
+          </div>
+        </div>
+        <div class="doc-meta">
+          <div class="badge ${isArchive ? 'badge-arsip' : 'badge-ortu'}">${escapeHtml(copyLabel)}</div>
+          <div class="doc-no mono">${escapeHtml(kw.no_kwitansi)}</div>
+          <div class="doc-date">Tanggal: ${escapeHtml(formatDate(kw.tanggal))}</div>
+        </div>
+      </div>
+
+      <div class="student-grid">
+        <div><span class="lbl">Nama Siswa:</span> <strong>${escapeHtml(kw.siswa_nama)}</strong></div>
+        <div><span class="lbl">NIS / ID:</span> <strong class="mono">${escapeHtml(kw.nis)}</strong></div>
+        <div><span class="lbl">Kelas:</span> <strong>${escapeHtml(kw.nama_kelas || '-')}</strong></div>
+        <div><span class="lbl">Tahun Ajaran:</span> <strong>${escapeHtml(kw.tahun_ajaran)}</strong></div>
+      </div>
+
+      <table class="items-table">
+        <thead>
+          <tr>
+            <th style="width: 30%;">Rincian ${isTabungan ? 'Tabungan' : 'Pembayaran'}</th>
+            <th style="width: 48%;">Periode / Keterangan</th>
+            <th class="right" style="width: 22%;">Nominal</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+
+      <div class="terbilang-box">
+        <span class="lbl">Terbilang:</span> <em>${escapeHtml(terbilangText)}</em>
+      </div>
+
+      <div class="footer">
+        <div class="totals">
+          ${metodeText ? `<div class="line"><span class="lbl">Metode:</span> <strong>${escapeHtml(metodeText)}</strong></div>` : ''}
+          <div class="total-main">
+            Total ${isTabungan ? 'Mutasi' : 'Pembayaran'}: <span class="mono">${escapeHtml(formatRp(kw.total_nominal))}</span>
+          </div>
+          <div class="line">
+            <span class="lbl">${isTabungan ? 'Saldo Tabungan Akhir:' : 'Sisa Kewajiban Saat Ini:'}</span>
+            <strong class="mono">${escapeHtml(formatRp(kw.sisa_kewajiban))}</strong>
+          </div>
+          <div class="footnote">
+            Cetakan ke-${cetakCount} • Status: ${escapeHtml(kw.status)} • Dokumen sah diterbitkan oleh SIKEU-BU
+          </div>
+        </div>
+
+        <div class="sign-qr">
+          <div class="sign-box">
+            <div class="sign-role">Petugas Penerima</div>
+            <div class="sign-space"></div>
+            <div class="sign-name">${escapeHtml(kw.petugas_nama)}</div>
+          </div>
+          ${
+            qr_data_url
+              ? `<div class="qr-box">
+                   <img src="${qr_data_url}" alt="QR Verifikasi" />
+                   <div class="qr-lbl">Verifikasi QR</div>
+                 </div>`
+              : ''
+          }
+        </div>
+      </div>
+    </div>
+  `;
+
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>Kwitansi ${escapeHtml(kw.no_kwitansi)}</title>
+  <style>
+    @page {
+      size: 215mm 330mm;
+      margin: 8mm 10mm;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: 'Segoe UI', Arial, Helvetica, sans-serif;
+      font-size: 11px;
+      line-height: 1.38;
+    }
+    .page-wrap {
+      width: 100%;
+    }
+    .receipt-card {
+      position: relative;
+      border: 1.8px solid #064e3b;
+      border-radius: 8px;
+      padding: 12px 15px;
+      background: #ffffff;
+      overflow: hidden;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .cut-line {
+      position: relative;
+      border-top: 1.5px dashed #94a3b8;
+      margin: 14px 0;
+      text-align: center;
+    }
+    .cut-line span {
+      position: relative;
+      top: -8px;
+      background: #ffffff;
+      padding: 0 10px;
+      font-size: 9px;
+      font-weight: 700;
+      color: #64748b;
+      letter-spacing: 0.08em;
+    }
+    .watermark {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      z-index: 0;
+    }
+    .watermark span {
+      font-size: 54px;
+      font-weight: 900;
+      letter-spacing: 0.3em;
+      transform: rotate(-14deg);
+      padding: 6px 26px;
+      border-radius: 8px;
+    }
+    .watermark-arsip span {
+      color: rgba(6, 78, 59, 0.085);
+      border: 6px solid rgba(6, 78, 59, 0.085);
+    }
+    .watermark-cancel span {
+      color: rgba(185, 28, 28, 0.18);
+      border: 6px solid rgba(185, 28, 28, 0.18);
+    }
+    .header, .student-grid, .items-table, .terbilang-box, .footer {
+      position: relative;
+      z-index: 1;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      border-bottom: 2px solid #064e3b;
+      padding-bottom: 9px;
+      margin-bottom: 9px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .logo-box {
+      width: 48px;
+      height: 48px;
+      border: 1px solid #a7f3d0;
+      border-radius: 8px;
+      padding: 3px;
+      background: #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .logo-unit {
+      width: 42px;
+      height: 42px;
+      border-color: #cbd5e1;
+    }
+    .logo-box img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    .org-name {
+      font-size: 10px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #065f46;
+    }
+    .unit-name {
+      font-size: 14px;
+      font-weight: 800;
+      color: #0f172a;
+      margin-top: 1px;
+    }
+    .org-addr {
+      font-size: 9.5px;
+      color: #475569;
+      margin-top: 1px;
+    }
+    .doc-meta {
+      text-align: right;
+      flex-shrink: 0;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 9px;
+      font-weight: 800;
+      padding: 2px 9px;
+      border-radius: 999px;
+      margin-bottom: 4px;
+    }
+    .badge-ortu {
+      background: #d1fae5;
+      color: #065f46;
+      border: 1px solid #6ee7b7;
+    }
+    .badge-arsip {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fcd34d;
+    }
+    .doc-no {
+      font-size: 11px;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .doc-date {
+      font-size: 9.5px;
+      color: #475569;
+      margin-top: 1px;
+    }
+    .student-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px 18px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 7px 10px;
+      margin-bottom: 9px;
+      font-size: 10.5px;
+    }
+    .lbl {
+      color: #64748b;
+    }
+    .mono {
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    .bold { font-weight: 700; }
+    .right { text-align: right; }
+    .muted { color: #64748b; font-size: 9.5px; }
+    .items-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 8px;
+      font-size: 10.5px;
+    }
+    .items-table thead th {
+      background: #064e3b;
+      color: #ffffff;
+      text-align: left;
+      padding: 6px 8px;
+      font-weight: 700;
+      font-size: 10px;
+    }
+    .items-table thead th.right {
+      text-align: right;
+    }
+    .items-table .cell {
+      padding: 5.5px 8px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    .terbilang-box {
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 10px;
+      color: #064e3b;
+      margin-bottom: 9px;
+    }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 14px;
+    }
+    .totals {
+      flex: 1;
+      font-size: 10.5px;
+    }
+    .totals .line {
+      margin-bottom: 3px;
+    }
+    .total-main {
+      font-size: 13px;
+      font-weight: 800;
+      color: #064e3b;
+      margin: 4px 0;
+    }
+    .footnote {
+      font-size: 8.5px;
+      color: #64748b;
+      margin-top: 5px;
+    }
+    .sign-qr {
+      display: flex;
+      align-items: flex-end;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .sign-box {
+      text-align: center;
+      min-width: 115px;
+    }
+    .sign-role {
+      font-size: 9.5px;
+      color: #475569;
+    }
+    .sign-space {
+      height: 36px;
+    }
+    .sign-name {
+      border-top: 1px solid #64748b;
+      padding-top: 3px;
+      font-size: 10px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .qr-box {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 4px;
+      text-align: center;
+      background: #ffffff;
+    }
+    .qr-box img {
+      width: 60px;
+      height: 60px;
+      display: block;
+    }
+    .qr-lbl {
+      font-size: 7.5px;
+      font-weight: 700;
+      color: #475569;
+      margin-top: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page-wrap">
+    ${renderCopyHtml('SALINAN ORANG TUA', false)}
+    <div class="cut-line"><span>✂ POTONG DI SINI (UKURAN KERTAS F4 — 215 × 330 mm)</span></div>
+    ${renderCopyHtml('SALINAN ARSIP', true)}
+  </div>
+</body>
+</html>`;
+}
+
 export const ReceiptModal: React.FC<Props> = ({ kwitansiId, whatsappReady, onNotify, onClose }) => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -55,15 +493,60 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, whatsappReady, onNot
   }, [kwitansiId]);
 
   async function handlePrint() {
+    if (!data) return;
+    let nextCount = Number(data.kwitansi?.cetak_count || 1);
     try {
       const res = await apiFetch(`/kwitansi/${kwitansiId}/reprint`, { method: 'POST' });
+      nextCount = res.cetak_count;
       setData((prev: any) =>
         prev ? { ...prev, kwitansi: { ...prev.kwitansi, cetak_count: res.cetak_count } } : prev
       );
     } catch {
       // Allow printing even if reprint counter fails
     }
-    setTimeout(() => window.print(), 150);
+
+    // Print via dedicated hidden iframe so modal scroll/overflow NEVER clips the F4 receipt!
+    const html = buildF4ReceiptHtml(data, nextCount);
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc || !iframe.contentWindow) {
+      iframe.remove();
+      window.print();
+      return;
+    }
+
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    // Wait for logo & QR images inside iframe to finish loading before opening print dialog
+    const imgs = Array.from(doc.images);
+    await Promise.all(
+      imgs.map(
+        (img) =>
+          img.complete
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+                img.onload = () => resolve();
+                img.onerror = () => resolve();
+                setTimeout(resolve, 1500);
+              })
+      )
+    );
+
+    iframe.contentWindow.focus();
+    iframe.contentWindow.print();
+    setTimeout(() => {
+      iframe.remove();
+    }, 3000);
   }
 
   const renderCopy = (copyLabel: 'SALINAN ORANG TUA' | 'SALINAN ARSIP', isArchive: boolean) => {
@@ -138,7 +621,7 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, whatsappReady, onNot
         </div>
 
         {/* Rincian */}
-        <table className="w-full text-xs border-collapse mb-3">
+        <table className="w-full text-xs border-collapse mb-2.5">
           <thead>
             <tr className="bg-emerald-900 text-white">
               <th className="text-left py-1.5 px-2.5 rounded-tl">Rincian {kw.tipe === 'TABUNGAN' ? 'Tabungan' : 'Pembayaran'}</th>
@@ -174,6 +657,11 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, whatsappReady, onNot
             )}
           </tbody>
         </table>
+
+        {/* Terbilang */}
+        <div className="mb-3 px-2.5 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900">
+          <span className="text-emerald-700 font-semibold">Terbilang:</span> <em>{terbilang(kw.total_nominal)}</em>
+        </div>
 
         {/* Total, Metode, Sisa & QR */}
         <div className="flex items-end justify-between gap-4">
@@ -226,7 +714,7 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, whatsappReady, onNot
             <QrCode className="w-5 h-5 text-emerald-700" />
             <div>
               <h3 className="font-bold text-slate-900 text-sm">Pratinjau Kwitansi Resmi (Format F4 — 2 Salinan)</h3>
-              <p className="text-xs text-slate-500">Salinan Orang Tua & Salinan ARSIP. Cetak ulang tidak membuat transaksi baru.</p>
+              <p className="text-xs text-slate-500">Salinan Orang Tua &amp; Salinan ARSIP. Cetak ulang tidak membuat transaksi baru.</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -243,7 +731,7 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, whatsappReady, onNot
             <button
               onClick={handlePrint}
               disabled={!data}
-              className="inline-flex items-center gap-1.5 text-xs font-bold px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-bold px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white cursor-pointer disabled:opacity-50"
             >
               <Printer className="w-4 h-4" /> Cetak / PDF (F4)
             </button>
@@ -345,7 +833,7 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, whatsappReady, onNot
           {data && (
             <div className="no-print mt-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
-              Status Verifikasi QR Publik: <strong>{data.kwitansi.status}</strong> — QR hanya menampilkan nomor, tanggal, unit, nominal & status (tanpa data sensitif siswa/wali).
+              Status Verifikasi QR Publik: <strong>{data.kwitansi.status}</strong> — QR hanya menampilkan nomor, tanggal, unit, nominal &amp; status (tanpa data sensitif siswa/wali).
             </div>
           )}
         </div>

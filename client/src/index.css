@@ -174,33 +174,47 @@
   }
 }
 
-/* PRD §23.3: F4 Print Layout (215mm x 330mm) with 2 copies (Orang Tua & ARSIP)
-   + Official Financial Report Print Support */
+/* PRD §23.3: Clean Print Support for F4 Receipts & Official Financial Reports */
 @media print {
   @page {
     size: 215mm 330mm;
     margin: 8mm;
   }
-  body * {
-    visibility: hidden !important;
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
-  #receipt-print-area,
-  #receipt-print-area *,
-  #report-print-area,
-  #report-print-area * {
-    visibility: visible !important;
-  }
-  #receipt-print-area,
-  #report-print-area {
-    position: fixed !important;
-    inset: 0 !important;
-    width: 100% !important;
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
     background: #ffffff !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    box-shadow: none !important;
   }
+  aside,
+  header,
   .no-print {
     display: none !important;
+  }
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+  .lg\:pl-64,
+  .lg\:pl-20 {
+    padding-left: 0 !important;
+  }
+  .animate-page-enter,
+  .animate-modal-enter,
+  .animate-backdrop {
+    animation: none !important;
+    transform: none !important;
+  }
+  #report-print-area {
+    width: 100% !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    border: none !important;
   }
 }
