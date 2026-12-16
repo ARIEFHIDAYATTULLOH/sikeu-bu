@@ -377,7 +377,7 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
       {sub === 'yayasan' && settings && (
         <form onSubmit={saveProfil} className="space-y-5 max-w-4xl animate-page-enter">
           <div className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-4">
-            <h3 className="font-extrabold text-base text-slate-900">Profil Resmi &amp; Konfigurasi Yayasan (PRD §6 &amp; §38)</h3>
+            <h3 className="font-extrabold text-base text-slate-900">Profil Resmi &amp; Konfigurasi Yayasan</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div className="md:col-span-2">
                 <label className="font-semibold text-slate-700 block mb-1">Nama Yayasan</label>
@@ -410,7 +410,7 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
                 <p className="text-[10px] text-slate-400 mt-0.5">Berlaku jika orang tua melunasi 2 tahun atau lebih sekaligus.</p>
               </div>
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">Pejabat Alternatif Persetujuan (PRD §22.4)</label>
+                <label className="font-semibold text-slate-700 block mb-1">Pejabat Alternatif Persetujuan</label>
                 <select
                   value={settings.pejabat_alternatif_id || ''}
                   onChange={(e) => setSettings({ ...settings, pejabat_alternatif_id: e.target.value })}
@@ -449,7 +449,7 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
 
           {/* Bank Accounts Visual Editor (PRD §38.3) */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-3 text-xs">
-            <h4 className="font-extrabold text-sm text-slate-900">Daftar Rekening Bank Tujuan Transfer (PRD §38)</h4>
+            <h4 className="font-extrabold text-sm text-slate-900">Daftar Rekening Bank Tujuan Transfer</h4>
             <div className="space-y-2">
               {(settings.bank_accounts || []).map((b: any, idx: number) => (
                 <div key={idx} className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
@@ -487,7 +487,7 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
 
           {/* Expense Categories Visual Editor (PRD §38.4) */}
           <div className="bg-white rounded-2xl border border-slate-200/80 p-6 space-y-3 text-xs">
-            <h4 className="font-extrabold text-sm text-slate-900">Daftar Kategori Pengeluaran Yayasan (PRD §38)</h4>
+            <h4 className="font-extrabold text-sm text-slate-900">Daftar Kategori Pengeluaran Yayasan</h4>
             <div className="flex flex-wrap gap-2">
               {(settings.expense_categories || []).map((cat: string, idx: number) => (
                 <span key={idx} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 font-semibold text-slate-800">
@@ -530,7 +530,7 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
       {sub === 'unit' && (
         <div className="bg-white rounded-2xl border border-slate-200/80 overflow-hidden shadow-xs animate-page-enter">
           <div className="px-5 py-4 border-b border-slate-100">
-            <h3 className="font-extrabold text-sm text-slate-900">Enam Unit Pendidikan Bustanul Ulum &amp; Logo Resmi Unit (PRD §7 &amp; §38)</h3>
+            <h3 className="font-extrabold text-sm text-slate-900">Enam Unit Pendidikan Bustanul Ulum &amp; Logo Resmi Unit</h3>
             <p className="text-xs text-slate-500">Anda dapat mengunggah logo khusus masing-masing unit (PNG/JPG maks 350 KB) agar tampil otomatis di Kuitansi F4.</p>
           </div>
           <div className="overflow-x-auto">
@@ -935,7 +935,7 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
       {sub === 'ortu' && (
         <div className="space-y-4 animate-page-enter">
           <div className="bg-white p-4 rounded-2xl border border-slate-200/80 flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">Relasi Many-to-Many (1 Orang Tua dapat terhubung ke beberapa anak — PRD §13)</span>
+            <span className="text-xs font-semibold text-slate-600">Relasi Many-to-Many (1 Orang Tua dapat terhubung ke beberapa anak)</span>
             <ExcelToolbar entity="orang_tua" />
           </div>
 
@@ -1130,7 +1130,7 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
             </div>
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
               <div>
-                <h4 className="font-bold text-slate-800 mb-2">Riwayat Penempatan &amp; Perpindahan Kelas (PRD §12.3)</h4>
+                <h4 className="font-bold text-slate-800 mb-2">Riwayat Penempatan &amp; Perpindahan Kelas</h4>
                 <div className="space-y-1.5">
                   {studentDetail.riwayat_kelas.map((rk: any) => (
                     <div key={rk.id} className="flex justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200">

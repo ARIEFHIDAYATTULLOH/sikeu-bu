@@ -152,7 +152,7 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
           {hasPerm(user, 'pengeluaran:create') && !isArchived && (
             <form onSubmit={submitExpense} className="bg-white p-4 rounded-2xl border border-slate-200/80 space-y-3 text-xs">
               <div className="flex items-center justify-between">
-                <h3 className="font-bold text-sm text-slate-900">Ajukan Pengeluaran Baru (PRD §22)</h3>
+                <h3 className="font-bold text-sm text-slate-900">Ajukan Pengeluaran Baru</h3>
                 <span className="text-[11px] text-amber-700 font-semibold">Pengajuan Pending tidak mengurangi saldo KAS SEKOLAH</span>
               </div>
               <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 items-end">
@@ -299,7 +299,7 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {hasPerm(user, 'kas:close') && !isArchived && (
             <form onSubmit={submitCloseCash} className="bg-white p-5 rounded-2xl border border-slate-200/80 space-y-3 text-xs">
-              <h3 className="font-extrabold text-sm text-slate-900">Penutupan Kas Harian (PRD §21.3)</h3>
+              <h3 className="font-extrabold text-sm text-slate-900">Penutupan Kas Harian</h3>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-600 mb-1">Tanggal Penutupan</label>

@@ -204,7 +204,7 @@ router.put('/tarif/:id', requireAuth, requirePermission('tarif:write'), async (r
   try {
     const { nominal, tanggal_efektif, alasan } = req.body || {};
     if (!alasan || !String(alasan).trim()) {
-      res.status(400).json({ error: 'Alasan perubahan tarif wajib diisi sesuai PRD §14.3.' });
+      res.status(400).json({ error: 'Alasan perubahan tarif wajib diisi.' });
       return;
     }
     const db = await getDb();
@@ -285,7 +285,7 @@ router.post('/potongan', requireAuth, requirePermission('potongan:manage'), asyn
     );
     if (existing) {
       res.status(400).json({
-        error: `Siswa sudah memiliki potongan aktif (${existing.kategori}) pada tahun ajaran ini. Sesuai PRD §15, hanya satu kategori potongan khusus yang berlaku per siswa per periode.`,
+        error: `Siswa sudah memiliki potongan aktif (${existing.kategori}) pada tahun ajaran ini. Hanya satu kategori potongan khusus yang berlaku per siswa per periode.`,
       });
       return;
     }

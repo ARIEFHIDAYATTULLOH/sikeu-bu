@@ -132,7 +132,7 @@ export const WhatsAppModal: React.FC<Props> = ({ transaksiId, tabunganMutasiId, 
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Sesuai PRD §24.3, klik konfirmasi setelah Anda menekan tombol kirim di WhatsApp Web.
+                Klik konfirmasi setelah Anda menekan tombol kirim di WhatsApp Web.
               </p>
             </>
           )}

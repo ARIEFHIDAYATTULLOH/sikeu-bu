@@ -148,7 +148,7 @@ export const ReportsPage: React.FC<Props> = ({ user, tahunAjaranId, units, onOpe
                       <div className="font-mono-num text-xl font-extrabold text-amber-700 mt-1">{formatRp(piutang.total_piutang)}</div>
                     </div>
                     <div className="kpi-card bg-slate-50 p-4 rounded-xl border border-slate-200/80">
-                      <div className="text-[11px] text-slate-500 font-semibold">PIUTANG ALUMNI (TERJAGA — PRD §18)</div>
+                      <div className="text-[11px] text-slate-500 font-semibold">PIUTANG ALUMNI (TERJAGA)</div>
                       <div className="font-mono-num text-xl font-extrabold text-indigo-700 mt-1">{formatRp(piutang.piutang_alumni)}</div>
                     </div>
                     <div className="no-print bg-slate-50 p-4 rounded-xl border border-slate-200/80 flex items-center justify-between">

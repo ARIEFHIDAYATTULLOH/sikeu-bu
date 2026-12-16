@@ -1228,7 +1228,7 @@ export const PaymentPage: React.FC<Props> = ({
                     </div>
                   )}
                   <p className="text-[10px] text-teal-700 font-medium">
-                    Sesuai PRD §20.3, potong tabungan mengurangi saldo tabungan &amp; tagihan siswa tanpa dihitung dobel sebagai penerimaan kas baru.
+                    Potong tabungan mengurangi saldo tabungan &amp; tagihan siswa tanpa dihitung dobel sebagai penerimaan kas baru.
                   </p>
                 </div>
               )}
@@ -1237,7 +1237,7 @@ export const PaymentPage: React.FC<Props> = ({
               {payMode === 'KOMBINASI' && (
                 <div className="space-y-2.5 pt-2 border-t border-slate-200">
                   <div className="text-[11px] font-bold text-emerald-900 inline-flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-emerald-700" /> Rincian Metode Kombinasi (PRD §19.4)
+                    <Layers className="w-3.5 h-3.5 text-emerald-700" /> Rincian Metode Kombinasi
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>

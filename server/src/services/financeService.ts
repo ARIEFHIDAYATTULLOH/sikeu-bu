@@ -1688,7 +1688,7 @@ export async function decideExpense(
   // PRD §22.4: Pencegahan Persetujuan Sendiri!
   if (exp.pengaju_id === user.id) {
     throw new Error(
-      'Pencegahan Persetujuan Sendiri (PRD §22.4): Pengguna tidak diperbolehkan menyetujui atau menolak pengajuan pengeluaran miliknya sendiri. Harus diproses oleh pejabat alternatif yang berwenang.'
+      'Pencegahan Persetujuan Sendiri: Pengguna tidak diperbolehkan menyetujui atau menolak pengajuan pengeluaran miliknya sendiri. Harus diproses oleh pejabat alternatif yang berwenang.'
     );
   }
 

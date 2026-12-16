@@ -65,7 +65,7 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
         <div>
           <h2 className="text-lg font-extrabold text-slate-900">Dashboard Keuangan Yayasan</h2>
           <p className="text-xs text-slate-500">
-            Memisahkan secara transparan antara <strong>Penerimaan Kas Aktual</strong>, <strong>Penggunaan Tabungan</strong>, dan <strong>Kewajiban Dialokasikan</strong> (PRD §26.3).
+            Memisahkan secara transparan antara <strong>Penerimaan Kas Aktual</strong>, <strong>Penggunaan Tabungan</strong>, dan <strong>Kewajiban Dialokasikan</strong>.
           </p>
         </div>
         <div className="flex items-center gap-2">
