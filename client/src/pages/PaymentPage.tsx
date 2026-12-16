@@ -11,6 +11,10 @@ import {
   Plus,
   Image as ImageIcon,
   Zap,
+  Banknote,
+  Building,
+  Layers,
+  AlertCircle,
 } from 'lucide-react';
 import { apiFetch, AuthUser, formatDate, formatRp, hasPerm } from '../lib/api';
 import {
@@ -33,6 +37,8 @@ interface Props {
   onOpenWhatsApp: (transaksiId: string) => void;
 }
 
+type PaymentMethodMode = 'TUNAI' | 'TRANSFER' | 'TABUNGAN' | 'KOMBINASI';
+
 export const PaymentPage: React.FC<Props> = ({
   user,
   tahunAjaranId,
@@ -52,10 +58,25 @@ export const PaymentPage: React.FC<Props> = ({
   const [tabunganData, setTabunganData] = useState<any>({ total_saldo: 0, balances: [], mutasi: [] });
   const [bankAccounts, setBankAccounts] = useState<any[]>([]);
 
+  // Combobox Payment Mode & Smart Cashier Fields
   const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
-  const [tunaiAmt, setTunaiAmt] = useState(0);
-  const [transferAmt, setTransferAmt] = useState(0);
-  const [tabunganAmt, setTabunganAmt] = useState(0);
+  const [payMode, setPayMode] = useState<PaymentMethodMode>('TUNAI');
+
+  // Jumlah Bayar = total tagihan tercentang (otomatis berubah saat ceklis)
+  const [jumlahBayar, setJumlahBayar] = useState(0);
+  // Untuk TUNAI: Jumlah Dibayar (uang diterima dari orang tua) -> Kembalian otomatis
+  const [jumlahDibayarTunai, setJumlahDibayarTunai] = useState(0);
+  // Untuk TRANSFER: Nominal sesuai bukti transfer
+  const [nominalTransfer, setNominalTransfer] = useState(0);
+  // Untuk TABUNGAN: Nominal potong tabungan
+  const [nominalTabungan, setNominalTabungan] = useState(0);
+
+  // Untuk KOMBINASI: porsi masing-masing + uang tunai diterima
+  const [kombTunai, setKombTunai] = useState(0);
+  const [kombTunaiDiterima, setKombTunaiDiterima] = useState(0);
+  const [kombTransfer, setKombTransfer] = useState(0);
+  const [kombTabungan, setKombTabungan] = useState(0);
+
   const [bankTujuan, setBankTujuan] = useState('BSI 7145829011');
   const [pengirim, setPengirim] = useState('');
   const [autoVerify, setAutoVerify] = useState(false);
@@ -98,16 +119,21 @@ export const PaymentPage: React.FC<Props> = ({
     if (!selectedSiswaId) {
       setSiswaDetail(null);
       setSelectedBillIds([]);
+      setJumlahBayar(0);
+      setJumlahDibayarTunai(0);
+      setNominalTransfer(0);
+      setNominalTabungan(0);
       return;
     }
     apiFetch(`/siswa/${selectedSiswaId}/detail`)
       .then((d) => {
         setSiswaDetail(d);
         const unpaid = d.tagihan.filter((t: any) => Number(t.sisa_tagihan) > 0);
-        setSelectedBillIds(unpaid.length > 0 ? [unpaid[0].id] : []);
-        setTunaiAmt(unpaid.length > 0 ? Number(unpaid[0].sisa_tagihan) : 0);
-        setTransferAmt(0);
-        setTabunganAmt(0);
+        const initialIds = unpaid.length > 0 ? [unpaid[0].id] : [];
+        const initialSum = unpaid.length > 0 ? Number(unpaid[0].sisa_tagihan) : 0;
+        const saldoTab = Number(d.saldo_tabungan || 0);
+        setSelectedBillIds(initialIds);
+        syncAmountsFromTotal(initialSum, saldoTab);
       })
       .catch((e) => onNotify(e.message, true));
   }, [selectedSiswaId]);
@@ -116,6 +142,8 @@ export const PaymentPage: React.FC<Props> = ({
     () => (siswaDetail?.tagihan || []).filter((t: any) => Number(t.sisa_tagihan) > 0),
     [siswaDetail]
   );
+
+  const saldoTabungan = Number(siswaDetail?.saldo_tabungan || 0);
 
   const selectedBillsSum = useMemo(
     () => unpaidBills.filter((b: any) => selectedBillIds.includes(b.id)).reduce((s: number, b: any) => s + Number(b.sisa_tagihan), 0),
@@ -127,16 +155,80 @@ export const PaymentPage: React.FC<Props> = ({
     [unpaidBills]
   );
 
-  function toggleBill(id: string) {
-    setSelectedBillIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  function syncAmountsFromTotal(total: number, availTab = saldoTabungan) {
+    setJumlahBayar(total);
+    setJumlahDibayarTunai(total);
+    setNominalTransfer(total);
+    setNominalTabungan(Math.min(total, availTab));
+    // Default combination suggestion if switched to KOMBINASI
+    const tabPart = Math.min(total, availTab);
+    const rem = Math.max(0, total - tabPart);
+    setKombTabungan(tabPart);
+    setKombTunai(rem);
+    setKombTunaiDiterima(rem);
+    setKombTransfer(0);
   }
 
-  function quickFill(amount: number, ids?: string[]) {
-    if (ids) setSelectedBillIds(ids);
-    setTunaiAmt(amount);
-    setTransferAmt(0);
-    setTabunganAmt(0);
+  function toggleBill(id: string) {
+    const nextIds = selectedBillIds.includes(id)
+      ? selectedBillIds.filter((x) => x !== id)
+      : [...selectedBillIds, id];
+    setSelectedBillIds(nextIds);
+    const nextSum = unpaidBills
+      .filter((b: any) => nextIds.includes(b.id))
+      .reduce((s: number, b: any) => s + Number(b.sisa_tagihan), 0);
+    syncAmountsFromTotal(nextSum);
   }
+
+  function toggleAllBills() {
+    if (selectedBillIds.length === unpaidBills.length) {
+      setSelectedBillIds([]);
+      syncAmountsFromTotal(0);
+    } else {
+      const allIds = unpaidBills.map((b: any) => b.id);
+      setSelectedBillIds(allIds);
+      syncAmountsFromTotal(allUnpaidSum);
+    }
+  }
+
+  function switchToCombinationWithSavings() {
+    setPayMode('KOMBINASI');
+    const tabPart = Math.min(jumlahBayar, saldoTabungan);
+    const sisa = Math.max(0, jumlahBayar - tabPart);
+    setKombTabungan(tabPart);
+    setKombTunai(sisa);
+    setKombTunaiDiterima(sisa);
+    setKombTransfer(0);
+  }
+
+  // Computed change / effective recorded amount per mode
+  const tunaiKembalian = Math.max(0, jumlahDibayarTunai - jumlahBayar);
+  const tunaiKurang = Math.max(0, jumlahBayar - jumlahDibayarTunai);
+  // Recorded cash payment: if parent pays Rp400.000 for Rp300.000 bill, cash recorded = Rp300.000 (Rp100.000 is change!)
+  // If parent pays partial Rp200.000 for Rp300.000 bill, cash recorded = Rp200.000!
+  const tunaiRecorded = jumlahBayar > 0 ? Math.min(jumlahDibayarTunai, jumlahBayar) : jumlahDibayarTunai;
+
+  const tabunganSisaSaldo = saldoTabungan - nominalTabungan;
+  const tabunganKurangDariTagihan = Math.max(0, jumlahBayar - nominalTabungan);
+  const tabunganOverBalance = nominalTabungan > saldoTabungan;
+
+  const transferSelisih = nominalTransfer - jumlahBayar;
+
+  const kombTotalDicatat = Number(kombTunai || 0) + Number(kombTransfer || 0) + Number(kombTabungan || 0);
+  const kombKembalian = Math.max(0, Number(kombTunaiDiterima || 0) - Number(kombTunai || 0));
+
+  const effectiveTotalToRecord =
+    payMode === 'TUNAI'
+      ? tunaiRecorded
+      : payMode === 'TRANSFER'
+      ? nominalTransfer
+      : payMode === 'TABUNGAN'
+      ? nominalTabungan
+      : kombTotalDicatat;
+
+  const hasUnverifiedTransfer =
+    (payMode === 'TRANSFER' && nominalTransfer > 0 && !autoVerify) ||
+    (payMode === 'KOMBINASI' && kombTransfer > 0 && !autoVerify);
 
   async function handleUploadProof(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -156,20 +248,69 @@ export const PaymentPage: React.FC<Props> = ({
   async function submitPayment(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedSiswaId) return;
+
     const methods: any[] = [];
-    if (tunaiAmt > 0) methods.push({ metode: 'TUNAI', nominal: tunaiAmt });
-    if (transferAmt > 0) {
+    let autoNote = catatan.trim();
+
+    if (payMode === 'TUNAI') {
+      if (tunaiRecorded <= 0) {
+        onNotify('Masukkan nominal uang diterima (lebih dari Rp 0).', true);
+        return;
+      }
+      methods.push({ metode: 'TUNAI', nominal: tunaiRecorded });
+      const changeInfo = `Uang diterima: ${formatRp(jumlahDibayarTunai)}${tunaiKembalian > 0 ? ` | Kembalian: ${formatRp(tunaiKembalian)}` : ''}`;
+      autoNote = autoNote ? `${autoNote} (${changeInfo})` : changeInfo;
+    } else if (payMode === 'TRANSFER') {
+      if (nominalTransfer <= 0) {
+        onNotify('Masukkan nominal transfer bank (lebih dari Rp 0).', true);
+        return;
+      }
       methods.push({
         metode: 'TRANSFER',
-        nominal: transferAmt,
+        nominal: nominalTransfer,
         bank_tujuan: bankTujuan,
         pengirim,
         tanggal_transfer: payDate,
         file_id: fileId || undefined,
         auto_verify_transfer: autoVerify,
       });
+    } else if (payMode === 'TABUNGAN') {
+      if (nominalTabungan <= 0) {
+        onNotify('Masukkan nominal potong tabungan (lebih dari Rp 0).', true);
+        return;
+      }
+      if (nominalTabungan > saldoTabungan) {
+        onNotify(`Saldo tabungan tidak cukup (${formatRp(saldoTabungan)}). Gunakan mode Kombinasi untuk sisanya.`, true);
+        return;
+      }
+      methods.push({ metode: 'TABUNGAN', nominal: nominalTabungan });
+    } else {
+      // KOMBINASI
+      if (kombTunai > 0) methods.push({ metode: 'TUNAI', nominal: kombTunai });
+      if (kombTransfer > 0) {
+        methods.push({
+          metode: 'TRANSFER',
+          nominal: kombTransfer,
+          bank_tujuan: bankTujuan,
+          pengirim,
+          tanggal_transfer: payDate,
+          file_id: fileId || undefined,
+          auto_verify_transfer: autoVerify,
+        });
+      }
+      if (kombTabungan > 0) {
+        if (kombTabungan > saldoTabungan) {
+          onNotify(`Porsi tabungan melebihi saldo tersedia (${formatRp(saldoTabungan)}).`, true);
+          return;
+        }
+        methods.push({ metode: 'TABUNGAN', nominal: kombTabungan });
+      }
+      if (kombTunai > 0 && kombKembalian > 0) {
+        const cInfo = `Tunai diterima: ${formatRp(kombTunaiDiterima)} | Kembalian: ${formatRp(kombKembalian)}`;
+        autoNote = autoNote ? `${autoNote} (${cInfo})` : cInfo;
+      }
     }
-    if (tabunganAmt > 0) methods.push({ metode: 'TABUNGAN', nominal: tabunganAmt });
+
     if (methods.length === 0) {
       onNotify('Isi minimal satu nominal metode pembayaran.', true);
       return;
@@ -186,19 +327,32 @@ export const PaymentPage: React.FC<Props> = ({
           methods,
           selected_tagihan_ids: selectedBillIds.length > 0 ? selectedBillIds : undefined,
           idempotency_key: `PAY-${selectedSiswaId}-${Date.now()}`,
-          catatan,
+          catatan: autoNote,
         }),
       });
       if (res.transaksi?.status === 'PENDING_VERIFICATION') {
         onNotify(`Transaksi ${res.transaksi.no_transaksi} dicatat sebagai PENDING VERIFICATION. Tagihan belum dianggap lunas sampai diverifikasi.`);
       } else {
-        onNotify(`Pembayaran ${res.transaksi.no_transaksi} berhasil! Kwitansi ${res.kwitansi?.no_kwitansi} diterbitkan.`);
+        const kembalianMsg =
+          payMode === 'TUNAI' && tunaiKembalian > 0
+            ? ` Kembalian: ${formatRp(tunaiKembalian)}.`
+            : payMode === 'KOMBINASI' && kombKembalian > 0
+            ? ` Kembalian tunai: ${formatRp(kombKembalian)}.`
+            : '';
+        onNotify(`Pembayaran ${res.transaksi.no_transaksi} berhasil! Kwitansi ${res.kwitansi?.no_kwitansi} diterbitkan.${kembalianMsg}`);
         if (res.kwitansi?.id) onOpenReceipt(res.kwitansi.id);
       }
       setCatatan('');
       setFileId('');
       loadBase();
-      apiFetch(`/siswa/${selectedSiswaId}/detail`).then(setSiswaDetail);
+      apiFetch(`/siswa/${selectedSiswaId}/detail`).then((d) => {
+        setSiswaDetail(d);
+        const remaining = d.tagihan.filter((t: any) => Number(t.sisa_tagihan) > 0);
+        const nextIds = remaining.length > 0 ? [remaining[0].id] : [];
+        const nextSum = remaining.length > 0 ? Number(remaining[0].sisa_tagihan) : 0;
+        setSelectedBillIds(nextIds);
+        syncAmountsFromTotal(nextSum, Number(d.saldo_tabungan || 0));
+      });
     } catch (err: any) {
       onNotify(err.message, true);
     } finally {
@@ -206,7 +360,7 @@ export const PaymentPage: React.FC<Props> = ({
     }
   }
 
-  async function handleVerifyApproved(trx: any) {
+  function handleVerifyApproved(trx: any) {
     setConfirmCfg({
       title: `Verifikasi Transfer ${trx.no_transaksi}`,
       description: `Konfirmasi bahwa dana sebesar ${formatRp(trx.total_bayar)} atas nama ${trx.siswa_nama} sudah benar masuk ke rekening yayasan. Setelah diverifikasi, tagihan akan dilunasi, masuk KAS SEKOLAH, dan kwitansi final diterbitkan.`,
@@ -306,13 +460,24 @@ export const PaymentPage: React.FC<Props> = ({
   }, [transactions, trxSearch, trxStatusFilter]);
 
   const trxTable = useTableState(filteredTrx, 'tanggal', 25);
-  const totalCombined = Number(tunaiAmt || 0) + Number(transferAmt || 0) + Number(tabunganAmt || 0);
+
+  // Smart quick cash denomination suggestions (e.g. Uang Pas, round up to 50rb / 100rb)
+  const cashSuggestions = useMemo(() => {
+    if (jumlahBayar <= 0) return [];
+    const set = new Set<number>([jumlahBayar]);
+    const next50k = Math.ceil(jumlahBayar / 50000) * 50000;
+    const next100k = Math.ceil(jumlahBayar / 100000) * 100000;
+    if (next50k > jumlahBayar) set.add(next50k);
+    if (next100k > jumlahBayar) set.add(next100k);
+    if (next100k + 100000 <= jumlahBayar + 150000) set.add(next100k + 100000);
+    return Array.from(set).slice(0, 4);
+  }, [jumlahBayar]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap gap-2 bg-white p-2.5 rounded-2xl border border-slate-200/80 shadow-xs">
         {[
-          { id: 'kasir', label: 'Kasir Pembayaran & Kombinasi', icon: CreditCard },
+          { id: 'kasir', label: 'Kasir Pembayaran', icon: CreditCard },
           { id: 'riwayat', label: `Riwayat & Verifikasi Transfer (${transactions.filter((t) => t.status === 'PENDING_VERIFICATION').length} Pending)`, icon: CheckCircle2 },
           { id: 'tabungan', label: 'Tabungan Siswa (Ledger Terpisah)', icon: PiggyBank },
         ].map((t) => {
@@ -334,10 +499,13 @@ export const PaymentPage: React.FC<Props> = ({
       {/* 1. KASIR PEMBAYARAN */}
       {sub === 'kasir' && (
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 animate-page-enter">
+          {/* Left: Search Student + Multi-Check Bills */}
           <div className="lg:col-span-3 bg-white p-5 rounded-2xl border border-slate-200/80 space-y-4 shadow-xs">
             <div>
-              <h3 className="font-extrabold text-sm text-slate-900">1. Cari Siswa (Autocomplete) &amp; Pilih Kewajiban (FIFO Tertua Dulu)</h3>
-              <p className="text-xs text-slate-500">Ketik nama, NIS, kelas, atau kode unit. Default alokasi dimulai dari piutang tahun ajaran &amp; jatuh tempo tertua.</p>
+              <h3 className="font-extrabold text-sm text-slate-900">1. Cari Siswa &amp; Ceklis Tagihan yang Dibayar</h3>
+              <p className="text-xs text-slate-500">
+                Ceklis 1 atau beberapa tagihan sekaligus — kolom <strong>Jumlah Bayar</strong> di kanan otomatis menjumlahkan tagihan tercentang.
+              </p>
             </div>
 
             <StudentCombobox
@@ -358,55 +526,67 @@ export const PaymentPage: React.FC<Props> = ({
                   </div>
                   <div className="text-right">
                     <div className="text-[11px] text-emerald-700">Saldo Tabungan Tersedia</div>
-                    <div className="font-mono-num font-extrabold text-sm text-emerald-900">{formatRp(siswaDetail.saldo_tabungan)}</div>
+                    <div className="font-mono-num font-extrabold text-sm text-emerald-900">{formatRp(saldoTabungan)}</div>
                   </div>
                 </div>
 
-                {/* Quick Fill Shortcuts */}
+                {/* Quick Selection Bar */}
                 {unpaidBills.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <span className="font-bold text-slate-500 inline-flex items-center gap-1"><Zap className="w-3.5 h-3.5 text-amber-500" /> Isi Cepat:</span>
-                    <button
-                      type="button"
-                      onClick={() => quickFill(Number(unpaidBills[0].sisa_tagihan), [unpaidBills[0].id])}
-                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 hover:text-emerald-900 font-bold cursor-pointer transition"
-                    >
-                      Tagihan Tertua ({formatRp(unpaidBills[0].sisa_tagihan)})
-                    </button>
-                    {selectedBillIds.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-slate-500 inline-flex items-center gap-1">
+                        <Zap className="w-3.5 h-3.5 text-amber-500" /> Pilih Cepat:
+                      </span>
                       <button
                         type="button"
-                        onClick={() => quickFill(selectedBillsSum)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 font-bold cursor-pointer transition"
+                        onClick={() => {
+                          const ids = [unpaidBills[0].id];
+                          setSelectedBillIds(ids);
+                          syncAmountsFromTotal(Number(unpaidBills[0].sisa_tagihan));
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 hover:text-emerald-900 font-bold cursor-pointer transition"
                       >
-                        Sesuai Tercentang ({formatRp(selectedBillsSum)})
+                        1 Tagihan Tertua
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => quickFill(allUnpaidSum, unpaidBills.map((b: any) => b.id))}
-                      className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 font-bold cursor-pointer transition"
-                    >
-                      Lunas Semua ({formatRp(allUnpaidSum)})
-                    </button>
+                      <button
+                        type="button"
+                        onClick={toggleAllBills}
+                        className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 font-bold cursor-pointer transition"
+                      >
+                        {selectedBillIds.length === unpaidBills.length
+                          ? 'Kosongkan Ceklis'
+                          : `Ceklis Semua (${formatRp(allUnpaidSum)})`}
+                      </button>
+                    </div>
+                    <span className="font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                      {selectedBillIds.length} dipilih • Total: <span className="font-mono-num">{formatRp(selectedBillsSum)}</span>
+                    </span>
                   </div>
                 )}
 
-                <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-xl">
+                <div className="max-h-80 overflow-y-auto border border-slate-200 rounded-xl">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-50 text-slate-600 sticky top-0">
                       <tr>
-                        <th className="w-9 px-3 py-2 text-center">✓</th>
-                        <th className="text-left px-3 py-2">TA</th>
-                        <th className="text-left px-3 py-2">Kewajiban</th>
-                        <th className="text-left px-3 py-2">Jatuh Tempo</th>
-                        <th className="text-right px-3 py-2">Sisa Tagihan</th>
+                        <th className="w-10 px-3 py-2.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={unpaidBills.length > 0 && selectedBillIds.length === unpaidBills.length}
+                            onChange={toggleAllBills}
+                            className="accent-emerald-700 cursor-pointer"
+                            title="Pilih / Batal Semua"
+                          />
+                        </th>
+                        <th className="text-left px-3 py-2.5">TA</th>
+                        <th className="text-left px-3 py-2.5">Kewajiban</th>
+                        <th className="text-left px-3 py-2.5">Jatuh Tempo</th>
+                        <th className="text-right px-3 py-2.5">Sisa Tagihan</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {unpaidBills.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-6 text-center text-emerald-700 font-semibold">
+                          <td colSpan={5} className="py-8 text-center text-emerald-700 font-semibold">
                             Alhamdulillah, seluruh tagihan siswa ini sudah lunas!
                           </td>
                         </tr>
@@ -417,18 +597,26 @@ export const PaymentPage: React.FC<Props> = ({
                             <tr
                               key={t.id}
                               onClick={() => toggleBill(t.id)}
-                              className={`cursor-pointer transition ${checked ? 'bg-emerald-50/70' : idx === 0 ? 'bg-amber-50/40 hover:bg-slate-50' : 'hover:bg-slate-50'}`}
+                              className={`cursor-pointer transition ${
+                                checked ? 'bg-emerald-50/80' : idx === 0 ? 'bg-amber-50/35 hover:bg-slate-50' : 'hover:bg-slate-50'
+                              }`}
                             >
-                              <td className="px-3 py-2 text-center">
-                                <input type="checkbox" checked={checked} onChange={() => {}} className="accent-emerald-700" />
+                              <td className="px-3 py-2.5 text-center">
+                                <input type="checkbox" checked={checked} onChange={() => {}} className="accent-emerald-700 cursor-pointer" />
                               </td>
-                              <td className="px-3 py-2 font-mono-num text-[11px]">{t.tahun_ajaran}</td>
-                              <td className="px-3 py-2 font-semibold">
+                              <td className="px-3 py-2.5 font-mono-num text-[11px]">{t.tahun_ajaran}</td>
+                              <td className="px-3 py-2.5 font-semibold">
                                 {t.periode_label}
-                                {t.is_piutang_lama ? <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">PIUTANG LAMA</span> : null}
+                                {t.is_piutang_lama ? (
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                                    PIUTANG LAMA
+                                  </span>
+                                ) : null}
                               </td>
-                              <td className="px-3 py-2 font-mono-num text-slate-500">{formatDate(t.jatuh_tempo)}</td>
-                              <td className="px-3 py-2 text-right font-mono-num font-bold text-amber-700">{formatRp(t.sisa_tagihan)}</td>
+                              <td className="px-3 py-2.5 font-mono-num text-slate-500">{formatDate(t.jatuh_tempo)}</td>
+                              <td className="px-3 py-2.5 text-right font-mono-num font-bold text-amber-700">
+                                {formatRp(t.sisa_tagihan)}
+                              </td>
                             </tr>
                           );
                         })
@@ -440,71 +628,375 @@ export const PaymentPage: React.FC<Props> = ({
             )}
           </div>
 
-          {/* Payment Combination Form */}
+          {/* Right: Smart Combobox Payment Form with Auto Jumlah Bayar, Jumlah Dibayar & Kembalian */}
           <form onSubmit={submitPayment} className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200/80 space-y-3.5 text-xs shadow-xs">
-            <h3 className="font-extrabold text-sm text-slate-900">2. Input Pembayaran (Format Rupiah Otomatis)</h3>
-            <div>
-              <label className="block font-semibold text-slate-600 mb-1">Tanggal Bayar</label>
-              <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-slate-200" />
+            <h3 className="font-extrabold text-sm text-slate-900">2. Detail Pembayaran &amp; Hitung Kembalian</h3>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Tanggal Bayar</label>
+                <input
+                  type="date"
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                />
+              </div>
+
+              {/* Payment Method Combobox */}
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Metode Pembayaran *</label>
+                <select
+                  value={payMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as PaymentMethodMode;
+                    setPayMode(nextMode);
+                    if (nextMode === 'TUNAI') {
+                      setJumlahDibayarTunai(jumlahBayar);
+                    } else if (nextMode === 'TRANSFER') {
+                      setNominalTransfer(jumlahBayar);
+                    } else if (nextMode === 'TABUNGAN') {
+                      setNominalTabungan(Math.min(jumlahBayar, saldoTabungan));
+                    } else {
+                      const tabPart = Math.min(jumlahBayar, saldoTabungan);
+                      const rem = Math.max(0, jumlahBayar - tabPart);
+                      setKombTabungan(tabPart);
+                      setKombTunai(rem);
+                      setKombTunaiDiterima(rem);
+                      setKombTransfer(0);
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-xl border-2 border-emerald-600/60 bg-emerald-50/40 font-bold text-emerald-950 focus:outline-none focus:ring-2 focus:ring-emerald-600 cursor-pointer"
+                >
+                  <option value="TUNAI">Tunai (Cash)</option>
+                  <option value="TRANSFER">Transfer Bank</option>
+                  <option value="TABUNGAN">Potong Tabungan Siswa</option>
+                  <option value="KOMBINASI">Kombinasi (Campuran)</option>
+                </select>
+              </div>
             </div>
 
+            {/* Jumlah Bayar Box (Otomatis dari ceklis tagihan — tampil jelas untuk semua metode!) */}
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Tunai</label>
-                <RupiahInput value={tunaiAmt} onChange={setTunaiAmt} />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Transfer Bank</label>
-                <RupiahInput value={transferAmt} onChange={setTransferAmt} />
-              </div>
-              {transferAmt > 0 && (
-                <div className="space-y-2 pl-3 border-l-2 border-emerald-500">
-                  {bankAccounts.length > 0 ? (
-                    <select value={bankTujuan} onChange={(e) => setBankTujuan(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white">
-                      {bankAccounts.map((b: any, i: number) => (
-                        <option key={i} value={`${b.bank} — ${b.no_rek}`}>{b.bank} ({b.no_rek})</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input value={bankTujuan} onChange={(e) => setBankTujuan(e.target.value)} placeholder="Bank Tujuan" className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white" />
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-slate-700">
+                    Jumlah Bayar{' '}
+                    <span className="font-normal text-slate-500">
+                      ({selectedBillIds.length} tagihan diceklis)
+                    </span>
+                  </label>
+                  {selectedBillsSum > 0 && jumlahBayar !== selectedBillsSum && (
+                    <button
+                      type="button"
+                      onClick={() => syncAmountsFromTotal(selectedBillsSum)}
+                      className="text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                    >
+                      Reset ke {formatRp(selectedBillsSum)}
+                    </button>
                   )}
-                  <input value={pengirim} onChange={(e) => setPengirim(e.target.value)} placeholder="Nama Pengirim di Bukti Transfer" className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white" />
-                  <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 cursor-pointer hover:underline">
+                </div>
+                <RupiahInput
+                  value={jumlahBayar}
+                  onChange={(v) => {
+                    setJumlahBayar(v);
+                    if (payMode === 'TRANSFER') setNominalTransfer(v);
+                    if (payMode === 'TABUNGAN') setNominalTabungan(Math.min(v, saldoTabungan));
+                  }}
+                />
+              </div>
+
+              {/* MODE 1: TUNAI — Jumlah Bayar, Jumlah Dibayar (Uang Diterima), Kembalian */}
+              {payMode === 'TUNAI' && (
+                <div className="space-y-3 pt-2 border-t border-slate-200">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="font-bold text-slate-800 inline-flex items-center gap-1.5">
+                        <Banknote className="w-3.5 h-3.5 text-emerald-700" /> Jumlah Dibayar (Uang Diterima)
+                      </label>
+                    </div>
+                    <RupiahInput
+                      value={jumlahDibayarTunai}
+                      onChange={setJumlahDibayarTunai}
+                      placeholder="Masukkan uang yang diberikan"
+                    />
+                    {/* Quick cash denomination buttons */}
+                    {cashSuggestions.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-2">
+                        {cashSuggestions.map((amt, idx) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            onClick={() => setJumlahDibayarTunai(amt)}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                              jumlahDibayarTunai === amt
+                                ? 'bg-emerald-700 text-white border-emerald-700'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-500'
+                            }`}
+                          >
+                            {idx === 0 ? 'Uang Pas' : formatRp(amt)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Kembalian Textbox (Read-only highlighted) */}
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Kembalian</label>
+                    <div className="relative flex items-center">
+                      <span className="pointer-events-none select-none absolute left-3 text-[11px] font-bold text-emerald-700">
+                        Rp
+                      </span>
+                      <input
+                        type="text"
+                        readOnly
+                        value={new Intl.NumberFormat('id-ID').format(tunaiKembalian)}
+                        className={`w-full pl-9 pr-3 py-2.5 rounded-xl border font-mono-num text-sm font-extrabold focus:outline-none ${
+                          tunaiKembalian > 0
+                            ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                            : 'bg-slate-100 border-slate-200 text-slate-600'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {tunaiKurang > 0 && jumlahDibayarTunai > 0 && (
+                    <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-[11px] text-blue-800 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Pembayaran Sebagian:</strong> Uang diterima kurang{' '}
+                        <strong className="font-mono-num">{formatRp(tunaiKurang)}</strong> dari total ceklis. Sistem akan mencatat pembayaran{' '}
+                        <strong className="font-mono-num">{formatRp(tunaiRecorded)}</strong> dan sisanya tetap menjadi tunggakan.
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* MODE 2: TRANSFER BANK */}
+              {payMode === 'TRANSFER' && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                  <div>
+                    <label className="font-bold text-slate-800 inline-flex items-center gap-1.5 mb-1">
+                      <Building className="w-3.5 h-3.5 text-emerald-700" /> Nominal Transfer (Sesuai Bukti Bank)
+                    </label>
+                    <RupiahInput value={nominalTransfer} onChange={setNominalTransfer} />
+                    {transferSelisih !== 0 && nominalTransfer > 0 && (
+                      <div className={`mt-1.5 text-[11px] font-semibold ${transferSelisih > 0 ? 'text-teal-700' : 'text-blue-700'}`}>
+                        {transferSelisih > 0
+                          ? `Lebih ${formatRp(transferSelisih)} dari tagihan tercentang (otomatis dialokasikan ke kewajiban berikutnya).`
+                          : `Pembayaran sebagian (kurang ${formatRp(Math.abs(transferSelisih))} dari tagihan tercentang).`}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Rekening Bank Tujuan</label>
+                    {bankAccounts.length > 0 ? (
+                      <select
+                        value={bankTujuan}
+                        onChange={(e) => setBankTujuan(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                      >
+                        {bankAccounts.map((b: any, i: number) => (
+                          <option key={i} value={`${b.bank} — ${b.no_rek}`}>
+                            {b.bank} ({b.no_rek})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        value={bankTujuan}
+                        onChange={(e) => setBankTujuan(e.target.value)}
+                        placeholder="Bank Tujuan"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block font-semibold text-slate-600 mb-1">Nama Pengirim di Rekening</label>
+                    <input
+                      value={pengirim}
+                      onChange={(e) => setPengirim(e.target.value)}
+                      placeholder="Nama pemilik rekening pengirim"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white"
+                    />
+                  </div>
+
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 cursor-pointer hover:underline">
                     <Upload className="w-3.5 h-3.5" /> {fileId ? 'Bukti Foto Terunggah ✓' : 'Unggah Foto Bukti Transfer (Privat)'}
                     <input type="file" accept="image/*,.pdf" onChange={handleUploadProof} className="hidden" />
                   </label>
+
                   {hasPerm(user, 'transaksi:verify_transfer') && (
-                    <label className="flex items-center gap-2 text-[11px] text-slate-700">
-                      <input type="checkbox" checked={autoVerify} onChange={(e) => setAutoVerify(e.target.checked)} />
+                    <label className="flex items-center gap-2 text-[11px] text-slate-700 pt-1">
+                      <input type="checkbox" checked={autoVerify} onChange={(e) => setAutoVerify(e.target.checked)} className="accent-emerald-700" />
                       Langsung Verifikasi (jika mutasi bank sudah dicek)
                     </label>
                   )}
                 </div>
               )}
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Potongan Tabungan Siswa — <span className="text-teal-700">Bukan Kas Baru</span>
-                </label>
-                <RupiahInput value={tabunganAmt} onChange={setTabunganAmt} />
-              </div>
+
+              {/* MODE 3: POTONG TABUNGAN SISWA */}
+              {payMode === 'TABUNGAN' && (
+                <div className="space-y-3 pt-2 border-t border-slate-200">
+                  <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-between">
+                    <span className="font-semibold text-teal-900">Saldo Tabungan Siswa</span>
+                    <strong className="font-mono-num text-sm text-teal-900">{formatRp(saldoTabungan)}</strong>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-800 inline-flex items-center gap-1.5 mb-1">
+                      <PiggyBank className="w-3.5 h-3.5 text-teal-700" /> Nominal Potong Tabungan
+                    </label>
+                    <RupiahInput value={nominalTabungan} onChange={setNominalTabungan} />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Estimasi Sisa Saldo Tabungan</label>
+                    <div className="relative flex items-center">
+                      <span className="pointer-events-none select-none absolute left-3 text-[11px] font-bold text-teal-700">Rp</span>
+                      <input
+                        type="text"
+                        readOnly
+                        value={tabunganOverBalance ? 'Saldo Tidak Cukup' : new Intl.NumberFormat('id-ID').format(Math.max(0, tabunganSisaSaldo))}
+                        className={`w-full pl-9 pr-3 py-2.5 rounded-xl border font-mono-num text-sm font-extrabold focus:outline-none ${
+                          tabunganOverBalance
+                            ? 'bg-rose-50 border-rose-300 text-rose-700'
+                            : 'bg-teal-50/70 border-teal-200 text-teal-900'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
+                  {(tabunganOverBalance || (tabunganKurangDariTagihan > 0 && saldoTabungan < jumlahBayar)) && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 space-y-2">
+                      <div>
+                        Saldo tabungan ({formatRp(saldoTabungan)}) belum cukup melunasi penuh {formatRp(jumlahBayar)} (kurang{' '}
+                        <strong className="font-mono-num">{formatRp(Math.max(0, jumlahBayar - saldoTabungan))}</strong>).
+                      </div>
+                      <button
+                        type="button"
+                        onClick={switchToCombinationWithSavings}
+                        className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+                      >
+                        Lanjutkan Pakai Kombinasi (Tabungan + Tunai)
+                      </button>
+                    </div>
+                  )}
+                  <p className="text-[10px] text-teal-700 font-medium">
+                    Sesuai PRD §20.3, potong tabungan mengurangi saldo tabungan &amp; tagihan siswa tanpa dihitung dobel sebagai penerimaan kas baru.
+                  </p>
+                </div>
+              )}
+
+              {/* MODE 4: KOMBINASI (PRD §19.4) */}
+              {payMode === 'KOMBINASI' && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                  <div className="text-[11px] font-bold text-emerald-900 inline-flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-emerald-700" /> Rincian Metode Kombinasi (PRD §19.4)
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Porsi Tunai</label>
+                      <RupiahInput
+                        value={kombTunai}
+                        onChange={(v) => {
+                          setKombTunai(v);
+                          if (kombTunaiDiterima < v) setKombTunaiDiterima(v);
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Uang Tunai Diterima</label>
+                      <RupiahInput value={kombTunaiDiterima} onChange={setKombTunaiDiterima} />
+                    </div>
+                  </div>
+                  {kombKembalian > 0 && (
+                    <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800 flex justify-between">
+                      <span>Kembalian Tunai:</span>
+                      <span className="font-mono-num">{formatRp(kombKembalian)}</span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Porsi Transfer Bank</label>
+                      <RupiahInput value={kombTransfer} onChange={setKombTransfer} />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        Potong Tabungan <span className="text-[10px] text-teal-700">(Maks {formatRp(saldoTabungan)})</span>
+                      </label>
+                      <RupiahInput value={kombTabungan} onChange={setKombTabungan} />
+                    </div>
+                  </div>
+                  {kombTransfer > 0 && (
+                    <div className="space-y-2 pl-2.5 border-l-2 border-emerald-500 pt-1">
+                      <select value={bankTujuan} onChange={(e) => setBankTujuan(e.target.value)} className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white">
+                        {bankAccounts.map((b: any, i: number) => (
+                          <option key={i} value={`${b.bank} — ${b.no_rek}`}>{b.bank} ({b.no_rek})</option>
+                        ))}
+                      </select>
+                      <input value={pengirim} onChange={(e) => setPengirim(e.target.value)} placeholder="Nama Pengirim Transfer" className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white" />
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" /> {fileId ? 'Bukti Terunggah ✓' : 'Unggah Bukti Transfer'}
+                        <input type="file" accept="image/*,.pdf" onChange={handleUploadProof} className="hidden" />
+                      </label>
+                      {hasPerm(user, 'transaksi:verify_transfer') && (
+                        <label className="flex items-center gap-2 text-[11px] text-slate-700">
+                          <input type="checkbox" checked={autoVerify} onChange={(e) => setAutoVerify(e.target.checked)} className="accent-emerald-700" />
+                          Langsung Verifikasi Transfer
+                        </label>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-600 mb-1">Catatan</label>
-              <input value={catatan} onChange={(e) => setCatatan(e.target.value)} placeholder="Keterangan tambahan..." className="w-full px-3 py-2 rounded-xl border border-slate-200" />
+              <label className="block font-semibold text-slate-600 mb-1">Catatan (Opsional)</label>
+              <input
+                value={catatan}
+                onChange={(e) => setCatatan(e.target.value)}
+                placeholder="Keterangan tambahan..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-200"
+              />
             </div>
 
-            <div className="p-3.5 rounded-xl bg-emerald-900 text-white flex justify-between items-center">
-              <span className="font-semibold">Total Pembayaran</span>
-              <span className="font-mono-num text-base font-extrabold">{formatRp(totalCombined)}</span>
+            {/* Live Summary Bar */}
+            <div className="p-3.5 rounded-xl bg-emerald-950 text-white space-y-1">
+              <div className="flex justify-between items-center">
+                <span className="text-[11px] text-emerald-200 font-semibold">Nominal Dicatat ke Sistem</span>
+                <span className="font-mono-num text-base font-extrabold">{formatRp(effectiveTotalToRecord)}</span>
+              </div>
+              {payMode === 'TUNAI' && tunaiKembalian > 0 && (
+                <div className="flex justify-between items-center text-[11px] text-amber-300 font-bold pt-1 border-t border-white/10">
+                  <span>Kembalian ke Orang Tua</span>
+                  <span className="font-mono-num">{formatRp(tunaiKembalian)}</span>
+                </div>
+              )}
             </div>
 
             <button
               type="submit"
-              disabled={submitting || !selectedSiswaId || totalCombined <= 0 || isArchived || !hasPerm(user, 'transaksi:create')}
+              disabled={
+                submitting ||
+                !selectedSiswaId ||
+                effectiveTotalToRecord <= 0 ||
+                (payMode === 'TABUNGAN' && tabunganOverBalance) ||
+                isArchived ||
+                !hasPerm(user, 'transaksi:create')
+              }
               className="w-full py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer disabled:opacity-50"
             >
-              {submitting ? 'Memproses...' : transferAmt > 0 && !autoVerify ? 'Simpan (Menunggu Verifikasi Transfer)' : 'Proses Pembayaran & Terbitkan Kwitansi'}
+              {submitting
+                ? 'Memproses...'
+                : hasUnverifiedTransfer
+                ? 'Simpan (Menunggu Verifikasi Transfer)'
+                : 'Proses Pembayaran & Terbitkan Kwitansi'}
             </button>
           </form>
         </div>
