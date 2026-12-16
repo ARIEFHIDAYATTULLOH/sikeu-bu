@@ -3,25 +3,31 @@ import { MessageCircle, ExternalLink, CheckCircle2, X, Copy } from 'lucide-react
 import { apiFetch } from '../lib/api';
 
 interface Props {
-  transaksiId: string;
+  transaksiId?: string;
+  tabunganMutasiId?: string;
+  initialData?: any;
   onClose: () => void;
   onNotify: (msg: string) => void;
 }
 
-export const WhatsAppModal: React.FC<Props> = ({ transaksiId, onClose, onNotify }) => {
-  const [waData, setWaData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+export const WhatsAppModal: React.FC<Props> = ({ transaksiId, tabunganMutasiId, initialData, onClose, onNotify }) => {
+  const [waData, setWaData] = useState<any>(initialData || null);
+  const [loading, setLoading] = useState(!initialData);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (initialData) return;
     apiFetch('/whatsapp/prepare', {
       method: 'POST',
-      body: JSON.stringify({ transaksi_id: transaksiId }),
+      body: JSON.stringify({
+        transaksi_id: transaksiId,
+        tabungan_mutasi_id: tabunganMutasiId,
+      }),
     })
       .then(setWaData)
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [transaksiId]);
+  }, [transaksiId, tabunganMutasiId, initialData]);
 
   async function markStatus(status: 'OPENED' | 'CONFIRMED_SENT') {
     if (!waData) return;
@@ -37,7 +43,8 @@ export const WhatsAppModal: React.FC<Props> = ({ transaksiId, onClose, onNotify 
 
   function openWhatsAppWeb() {
     if (!waData) return;
-    window.open(waData.wa_url, '_blank', 'noopener,noreferrer');
+    const url = `https://wa.me/${waData.no_whatsapp}?text=${encodeURIComponent(waData.pesan)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
     markStatus('OPENED');
   }
 
@@ -48,8 +55,10 @@ export const WhatsAppModal: React.FC<Props> = ({ transaksiId, onClose, onNotify 
           <div className="flex items-center gap-2.5">
             <MessageCircle className="w-5 h-5 text-emerald-400" />
             <div>
-              <h3 className="font-bold text-sm">Kirim Notifikasi via WhatsApp Web (Gratis / Semi-Manual)</h3>
-              <p className="text-[11px] text-emerald-200">PRD §24: Status tracking Prepared → Opened → Confirmed Sent</p>
+              <h3 className="font-bold text-sm">
+                Kirim Notifikasi {tabunganMutasiId ? 'Tabungan' : 'Pembayaran'} via WhatsApp Web
+              </h3>
+              <p className="text-[11px] text-emerald-200">Gratis / Semi-Manual • Status: Prepared → Opened → Confirmed Sent</p>
             </div>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer">
@@ -64,12 +73,12 @@ export const WhatsAppModal: React.FC<Props> = ({ transaksiId, onClose, onNotify 
               <div className="h-44 rounded-xl shimmer-box" />
             </div>
           )}
-          {error && <div className="p-3 rounded-lg bg-red-50 text-red-700 text-sm">{error}</div>}
+          {error && <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">{error}</div>}
           {waData && (
             <>
               <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-xs">
                 <div>
-                  <span className="text-slate-500">Nomor WhatsApp Orang Tua: </span>
+                  <span className="text-slate-500">WhatsApp Orang Tua{waData.parent_name ? ` (${waData.parent_name})` : ''}: </span>
                   <strong className="font-mono-num text-slate-900">{waData.no_whatsapp || 'Belum terdaftar'}</strong>
                 </div>
                 <span
@@ -123,7 +132,7 @@ export const WhatsAppModal: React.FC<Props> = ({ transaksiId, onClose, onNotify 
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Sesuai PRD §24.3, sistem tidak menganggap pesan terkirim hanya karena WhatsApp Web dibuka. Klik konfirmasi setelah Anda menekan kirim di WhatsApp.
+                Sesuai PRD §24.3, klik konfirmasi setelah Anda menekan tombol kirim di WhatsApp Web.
               </p>
             </>
           )}

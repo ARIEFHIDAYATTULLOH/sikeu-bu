@@ -1,16 +1,50 @@
 import React, { useEffect, useState } from 'react';
-import { Printer, X, CheckCircle2, AlertTriangle, QrCode, ExternalLink } from 'lucide-react';
+import { Printer, X, CheckCircle2, AlertTriangle, QrCode, ExternalLink, MessageCircle, Copy, ChevronDown, ChevronUp } from 'lucide-react';
 import { apiFetch, formatDate, formatRp } from '../lib/api';
+
+export interface WhatsAppReadyPayload {
+  id: string;
+  no_whatsapp: string;
+  parent_name: string;
+  pesan: string;
+  wa_url: string;
+  status: string;
+}
 
 interface Props {
   kwitansiId: string;
+  whatsappReady?: WhatsAppReadyPayload | null;
+  onNotify?: (msg: string) => void;
   onClose: () => void;
 }
 
-export const ReceiptModal: React.FC<Props> = ({ kwitansiId, onClose }) => {
+export const ReceiptModal: React.FC<Props> = ({ kwitansiId, whatsappReady, onNotify, onClose }) => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [waState, setWaState] = useState<WhatsAppReadyPayload | null>(whatsappReady || null);
+  const [showWaPreview, setShowWaPreview] = useState(false);
+
+  useEffect(() => {
+    setWaState(whatsappReady || null);
+  }, [whatsappReady]);
+
+  async function updateWaStatus(status: 'OPENED' | 'CONFIRMED_SENT') {
+    if (!waState) return;
+    try {
+      await apiFetch(`/whatsapp/${waState.id}/status`, { method: 'PUT', body: JSON.stringify({ status }) });
+      setWaState({ ...waState, status });
+      if (status === 'CONFIRMED_SENT') onNotify?.('Pengiriman notifikasi WhatsApp dikonfirmasi terkirim.');
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleSendWa() {
+    if (!waState) return;
+    window.open(waState.wa_url, '_blank', 'noopener,noreferrer');
+    updateWaStatus('OPENED');
+  }
 
   useEffect(() => {
     setLoading(true);
@@ -219,7 +253,73 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, onClose }) => {
           </div>
         </div>
 
-        <div className="p-5 overflow-y-auto flex-1">
+        <div className="p-5 overflow-y-auto flex-1 space-y-4">
+          {/* Auto-Prepared WhatsApp Notification Banner (only shown when parent has registered WhatsApp!) */}
+          {waState && (
+            <div className="no-print bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-4 space-y-2.5 animate-page-enter">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <MessageCircle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-extrabold text-emerald-950">
+                      Notifikasi WhatsApp Orang Tua Siap Dikirim
+                    </div>
+                    <div className="text-[11px] text-emerald-800">
+                      Penerima: <strong>{waState.parent_name}</strong> (<span className="font-mono-num">{waState.no_whatsapp}</span>) • Status:{' '}
+                      <span className="font-bold uppercase">{waState.status}</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSendWa}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Kirim via WhatsApp Web
+                  </button>
+                  {waState.status !== 'CONFIRMED_SENT' && (
+                    <button
+                      type="button"
+                      onClick={() => updateWaStatus('CONFIRMED_SENT')}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Konfirmasi Terkirim
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowWaPreview((s) => !s)}
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white border border-emerald-200 text-emerald-900 text-xs font-semibold hover:bg-emerald-100/50 cursor-pointer"
+                  >
+                    {showWaPreview ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />} Pesan
+                  </button>
+                </div>
+              </div>
+              {showWaPreview && (
+                <div className="pt-2 border-t border-emerald-200 space-y-1.5">
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(waState.pesan);
+                        onNotify?.('Pesan WhatsApp disalin ke clipboard.');
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 hover:underline cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" /> Salin Teks
+                    </button>
+                  </div>
+                  <pre className="p-3 rounded-xl bg-white border border-emerald-200 text-[11px] font-mono whitespace-pre-wrap text-slate-700">
+                    {waState.pesan}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
           {loading && (
             <div className="space-y-4">
               <div className="h-56 rounded-xl shimmer-box" />

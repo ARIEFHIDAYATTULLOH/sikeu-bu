@@ -58,8 +58,8 @@ export function App() {
   const [bellOpen, setBellOpen] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
 
-  const [receiptModalId, setReceiptModalId] = useState<string | null>(null);
-  const [waModalTrxId, setWaModalTrxId] = useState<string | null>(null);
+  const [receiptModal, setReceiptModal] = useState<{ kwitansiId: string; whatsappReady?: any } | null>(null);
+  const [waModal, setWaModal] = useState<{ transaksiId?: string; tabunganMutasiId?: string; initialData?: any } | null>(null);
   const [changePwOpen, setChangePwOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; isErr?: boolean } | null>(null);
 
@@ -446,7 +446,7 @@ export function App() {
               <DashboardPage tahunAjaranId={selectedYearId} units={units} onNavigate={setActiveTab} />
             )}
             {activeTab === 'portal_ortu' && (
-              <ParentPortalPage onOpenReceipt={setReceiptModalId} />
+              <ParentPortalPage onOpenReceipt={(id) => setReceiptModal({ kwitansiId: id })} />
             )}
             {activeTab === 'master' && (
               <MasterDataPage
@@ -466,8 +466,8 @@ export function App() {
                 tahunAjaranId={selectedYearId}
                 isArchived={isArchived}
                 onNotify={(m, e) => { notify(m, e); refreshPendingNotif(); }}
-                onOpenReceipt={setReceiptModalId}
-                onOpenWhatsApp={setWaModalTrxId}
+                onOpenReceipt={(kwitansiId, whatsappReady) => setReceiptModal({ kwitansiId, whatsappReady })}
+                onOpenWhatsApp={(opts) => setWaModal(opts)}
               />
             )}
             {activeTab === 'kas' && (
@@ -484,7 +484,7 @@ export function App() {
                 user={user}
                 tahunAjaranId={selectedYearId}
                 units={units}
-                onOpenReceipt={setReceiptModalId}
+                onOpenReceipt={(id) => setReceiptModal({ kwitansiId: id })}
               />
             )}
             {activeTab === 'admin' && (
@@ -500,8 +500,23 @@ export function App() {
       </div>
 
       {/* Global Modals */}
-      {receiptModalId && <ReceiptModal kwitansiId={receiptModalId} onClose={() => setReceiptModalId(null)} />}
-      {waModalTrxId && <WhatsAppModal transaksiId={waModalTrxId} onClose={() => setWaModalTrxId(null)} onNotify={notify} />}
+      {receiptModal && (
+        <ReceiptModal
+          kwitansiId={receiptModal.kwitansiId}
+          whatsappReady={receiptModal.whatsappReady}
+          onNotify={notify}
+          onClose={() => setReceiptModal(null)}
+        />
+      )}
+      {waModal && (
+        <WhatsAppModal
+          transaksiId={waModal.transaksiId}
+          tabunganMutasiId={waModal.tabunganMutasiId}
+          initialData={waModal.initialData}
+          onClose={() => setWaModal(null)}
+          onNotify={notify}
+        />
+      )}
       <ChangePasswordModal open={changePwOpen} onClose={() => setChangePwOpen(false)} onNotify={notify} />
     </div>
   );

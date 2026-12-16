@@ -469,6 +469,7 @@ export async function initializeSchema(db: DbAdapter): Promise<void> {
   // Safe additive migrations for existing cloud databases (e.g., Neon PostgreSQL)
   const alterStatements = [
     `ALTER TABLE master_pengaturan ADD COLUMN hide_demo_login INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE transaksi ADD COLUMN planned_allocations_json TEXT`,
   ];
   for (const stmt of alterStatements) {
     try {

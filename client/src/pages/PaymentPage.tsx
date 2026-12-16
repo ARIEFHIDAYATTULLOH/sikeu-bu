@@ -33,8 +33,8 @@ interface Props {
   tahunAjaranId: string;
   isArchived: boolean;
   onNotify: (msg: string, isErr?: boolean) => void;
-  onOpenReceipt: (kwitansiId: string) => void;
-  onOpenWhatsApp: (transaksiId: string) => void;
+  onOpenReceipt: (kwitansiId: string, whatsappReady?: any) => void;
+  onOpenWhatsApp: (opts: { transaksiId?: string; tabunganMutasiId?: string; initialData?: any }) => void;
 }
 
 type PaymentMethodMode = 'TUNAI' | 'TRANSFER' | 'TABUNGAN' | 'KOMBINASI';
@@ -52,6 +52,8 @@ export const PaymentPage: React.FC<Props> = ({
   const [selectedSiswaId, setSelectedSiswaId] = useState('');
   const [siswaDetail, setSiswaDetail] = useState<any>(null);
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
+  // Per-bill custom payment amount map (supports partial Uang Bangunan 1jt + full SPP 200rb in 1 transaction!)
+  const [billPayMap, setBillPayMap] = useState<Record<string, number>>({});
   const [transactions, setTransactions] = useState<any[]>([]);
   const [trxSearch, setTrxSearch] = useState('');
   const [trxStatusFilter, setTrxStatusFilter] = useState('ALL');
@@ -119,6 +121,7 @@ export const PaymentPage: React.FC<Props> = ({
     if (!selectedSiswaId) {
       setSiswaDetail(null);
       setSelectedBillIds([]);
+      setBillPayMap({});
       setJumlahBayar(0);
       setJumlahDibayarTunai(0);
       setNominalTransfer(0);
@@ -130,9 +133,12 @@ export const PaymentPage: React.FC<Props> = ({
         setSiswaDetail(d);
         const unpaid = d.tagihan.filter((t: any) => Number(t.sisa_tagihan) > 0);
         const initialIds = unpaid.length > 0 ? [unpaid[0].id] : [];
+        const initialMap: Record<string, number> = {};
+        if (unpaid.length > 0) initialMap[unpaid[0].id] = Number(unpaid[0].sisa_tagihan);
         const initialSum = unpaid.length > 0 ? Number(unpaid[0].sisa_tagihan) : 0;
         const saldoTab = Number(d.saldo_tabungan || 0);
         setSelectedBillIds(initialIds);
+        setBillPayMap(initialMap);
         syncAmountsFromTotal(initialSum, saldoTab);
       })
       .catch((e) => onNotify(e.message, true));
@@ -146,8 +152,11 @@ export const PaymentPage: React.FC<Props> = ({
   const saldoTabungan = Number(siswaDetail?.saldo_tabungan || 0);
 
   const selectedBillsSum = useMemo(
-    () => unpaidBills.filter((b: any) => selectedBillIds.includes(b.id)).reduce((s: number, b: any) => s + Number(b.sisa_tagihan), 0),
-    [unpaidBills, selectedBillIds]
+    () =>
+      unpaidBills
+        .filter((b: any) => selectedBillIds.includes(b.id))
+        .reduce((s: number, b: any) => s + Number(billPayMap[b.id] ?? b.sisa_tagihan), 0),
+    [unpaidBills, selectedBillIds, billPayMap]
   );
 
   const allUnpaidSum = useMemo(
@@ -155,12 +164,17 @@ export const PaymentPage: React.FC<Props> = ({
     [unpaidBills]
   );
 
+  function computeMapSum(ids: string[], map: Record<string, number>, bills = unpaidBills) {
+    return bills
+      .filter((b: any) => ids.includes(b.id))
+      .reduce((s: number, b: any) => s + Number(map[b.id] ?? b.sisa_tagihan), 0);
+  }
+
   function syncAmountsFromTotal(total: number, availTab = saldoTabungan) {
     setJumlahBayar(total);
     setJumlahDibayarTunai(total);
     setNominalTransfer(total);
     setNominalTabungan(Math.min(total, availTab));
-    // Default combination suggestion if switched to KOMBINASI
     const tabPart = Math.min(total, availTab);
     const rem = Math.max(0, total - tabPart);
     setKombTabungan(tabPart);
@@ -170,23 +184,40 @@ export const PaymentPage: React.FC<Props> = ({
   }
 
   function toggleBill(id: string) {
-    const nextIds = selectedBillIds.includes(id)
-      ? selectedBillIds.filter((x) => x !== id)
-      : [...selectedBillIds, id];
+    const bill = unpaidBills.find((b: any) => b.id === id);
+    const isChecked = selectedBillIds.includes(id);
+    const nextIds = isChecked ? selectedBillIds.filter((x) => x !== id) : [...selectedBillIds, id];
+    const nextMap = { ...billPayMap };
+    if (isChecked) {
+      delete nextMap[id];
+    } else if (bill) {
+      nextMap[id] = Number(bill.sisa_tagihan);
+    }
     setSelectedBillIds(nextIds);
-    const nextSum = unpaidBills
-      .filter((b: any) => nextIds.includes(b.id))
-      .reduce((s: number, b: any) => s + Number(b.sisa_tagihan), 0);
-    syncAmountsFromTotal(nextSum);
+    setBillPayMap(nextMap);
+    syncAmountsFromTotal(computeMapSum(nextIds, nextMap));
+  }
+
+  function updateBillCustomAmount(billId: string, maxDue: number, rawVal: number) {
+    const clamped = Math.max(0, Math.min(maxDue, rawVal));
+    const nextMap = { ...billPayMap, [billId]: clamped };
+    const nextIds = selectedBillIds.includes(billId) ? selectedBillIds : [...selectedBillIds, billId];
+    setSelectedBillIds(nextIds);
+    setBillPayMap(nextMap);
+    syncAmountsFromTotal(computeMapSum(nextIds, nextMap));
   }
 
   function toggleAllBills() {
     if (selectedBillIds.length === unpaidBills.length) {
       setSelectedBillIds([]);
+      setBillPayMap({});
       syncAmountsFromTotal(0);
     } else {
       const allIds = unpaidBills.map((b: any) => b.id);
+      const fullMap: Record<string, number> = {};
+      for (const b of unpaidBills) fullMap[b.id] = Number(b.sisa_tagihan);
       setSelectedBillIds(allIds);
+      setBillPayMap(fullMap);
       syncAmountsFromTotal(allUnpaidSum);
     }
   }
@@ -316,6 +347,15 @@ export const PaymentPage: React.FC<Props> = ({
       return;
     }
 
+    // Build explicit per-bill partial allocations (e.g. Bangunan 1jt + SPP Agustus 200rb)
+    const customAllocations = unpaidBills
+      .filter((b: any) => selectedBillIds.includes(b.id))
+      .map((b: any) => ({
+        tagihan_id: b.id,
+        nominal: Number(billPayMap[b.id] ?? b.sisa_tagihan),
+      }))
+      .filter((a: any) => a.nominal > 0);
+
     setSubmitting(true);
     try {
       const res = await apiFetch('/transaksi', {
@@ -326,12 +366,16 @@ export const PaymentPage: React.FC<Props> = ({
           tanggal: payDate,
           methods,
           selected_tagihan_ids: selectedBillIds.length > 0 ? selectedBillIds : undefined,
+          custom_allocations: customAllocations.length > 0 ? customAllocations : undefined,
           idempotency_key: `PAY-${selectedSiswaId}-${Date.now()}`,
           catatan: autoNote,
         }),
       });
       if (res.transaksi?.status === 'PENDING_VERIFICATION') {
         onNotify(`Transaksi ${res.transaksi.no_transaksi} dicatat sebagai PENDING VERIFICATION. Tagihan belum dianggap lunas sampai diverifikasi.`);
+        if (res.whatsapp_ready) {
+          onOpenWhatsApp({ initialData: res.whatsapp_ready });
+        }
       } else {
         const kembalianMsg =
           payMode === 'TUNAI' && tunaiKembalian > 0
@@ -340,7 +384,7 @@ export const PaymentPage: React.FC<Props> = ({
             ? ` Kembalian tunai: ${formatRp(kombKembalian)}.`
             : '';
         onNotify(`Pembayaran ${res.transaksi.no_transaksi} berhasil! Kwitansi ${res.kwitansi?.no_kwitansi} diterbitkan.${kembalianMsg}`);
-        if (res.kwitansi?.id) onOpenReceipt(res.kwitansi.id);
+        if (res.kwitansi?.id) onOpenReceipt(res.kwitansi.id, res.whatsapp_ready);
       }
       setCatatan('');
       setFileId('');
@@ -349,8 +393,11 @@ export const PaymentPage: React.FC<Props> = ({
         setSiswaDetail(d);
         const remaining = d.tagihan.filter((t: any) => Number(t.sisa_tagihan) > 0);
         const nextIds = remaining.length > 0 ? [remaining[0].id] : [];
+        const nextMap: Record<string, number> = {};
+        if (remaining.length > 0) nextMap[remaining[0].id] = Number(remaining[0].sisa_tagihan);
         const nextSum = remaining.length > 0 ? Number(remaining[0].sisa_tagihan) : 0;
         setSelectedBillIds(nextIds);
+        setBillPayMap(nextMap);
         syncAmountsFromTotal(nextSum, Number(d.saldo_tabungan || 0));
       });
     } catch (err: any) {
@@ -373,6 +420,7 @@ export const PaymentPage: React.FC<Props> = ({
             body: JSON.stringify({ decision: 'VERIFIED' }),
           });
           onNotify(`Transfer diverifikasi & dialokasikan! Kwitansi: ${res.kwitansi?.no_kwitansi}`);
+          if (res.kwitansi?.id) onOpenReceipt(res.kwitansi.id, res.whatsapp_ready);
           loadBase();
         } catch (err: any) {
           onNotify(err.message, true);
@@ -437,7 +485,8 @@ export const PaymentPage: React.FC<Props> = ({
         body: JSON.stringify({ ...tabForm, tahun_ajaran_id: tahunAjaranId }),
       });
       onNotify(`Mutasi tabungan ${res.mutasi.no_mutasi} berhasil dicatat!`);
-      if (res.kwitansi?.id) onOpenReceipt(res.kwitansi.id);
+      if (res.kwitansi?.id) onOpenReceipt(res.kwitansi.id, res.whatsapp_ready);
+      else if (res.whatsapp_ready) onOpenWhatsApp({ initialData: res.whatsapp_ready });
       setTabForm({ ...tabForm, keterangan: '' });
       loadBase();
     } catch (err: any) {
@@ -541,7 +590,9 @@ export const PaymentPage: React.FC<Props> = ({
                         type="button"
                         onClick={() => {
                           const ids = [unpaidBills[0].id];
+                          const nextMap = { [unpaidBills[0].id]: Number(unpaidBills[0].sisa_tagihan) };
                           setSelectedBillIds(ids);
+                          setBillPayMap(nextMap);
                           syncAmountsFromTotal(Number(unpaidBills[0].sisa_tagihan));
                         }}
                         className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 hover:text-emerald-900 font-bold cursor-pointer transition"
@@ -579,8 +630,8 @@ export const PaymentPage: React.FC<Props> = ({
                         </th>
                         <th className="text-left px-3 py-2.5">TA</th>
                         <th className="text-left px-3 py-2.5">Kewajiban</th>
-                        <th className="text-left px-3 py-2.5">Jatuh Tempo</th>
                         <th className="text-right px-3 py-2.5">Sisa Tagihan</th>
+                        <th className="text-right px-3 py-2.5 w-44">Nominal Bayar (Bisa Sebagian)</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -593,6 +644,9 @@ export const PaymentPage: React.FC<Props> = ({
                       ) : (
                         unpaidBills.map((t: any, idx: number) => {
                           const checked = selectedBillIds.includes(t.id);
+                          const due = Number(t.sisa_tagihan);
+                          const payVal = checked ? Number(billPayMap[t.id] ?? due) : 0;
+                          const sisaAfter = Math.max(0, due - payVal);
                           return (
                             <tr
                               key={t.id}
@@ -605,17 +659,36 @@ export const PaymentPage: React.FC<Props> = ({
                                 <input type="checkbox" checked={checked} onChange={() => {}} className="accent-emerald-700 cursor-pointer" />
                               </td>
                               <td className="px-3 py-2.5 font-mono-num text-[11px]">{t.tahun_ajaran}</td>
-                              <td className="px-3 py-2.5 font-semibold">
-                                {t.periode_label}
-                                {t.is_piutang_lama ? (
-                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
-                                    PIUTANG LAMA
-                                  </span>
-                                ) : null}
+                              <td className="px-3 py-2.5">
+                                <div className="font-semibold text-slate-900">
+                                  {t.periode_label}
+                                  {t.is_piutang_lama ? (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">
+                                      PIUTANG LAMA
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div className="text-[10px] text-slate-500">JT: {formatDate(t.jatuh_tempo)}</div>
                               </td>
-                              <td className="px-3 py-2.5 font-mono-num text-slate-500">{formatDate(t.jatuh_tempo)}</td>
                               <td className="px-3 py-2.5 text-right font-mono-num font-bold text-amber-700">
-                                {formatRp(t.sisa_tagihan)}
+                                {formatRp(due)}
+                              </td>
+                              <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                                {checked ? (
+                                  <div className="space-y-0.5">
+                                    <RupiahInput
+                                      value={payVal}
+                                      onChange={(v) => updateBillCustomAmount(t.id, due, v)}
+                                    />
+                                    {sisaAfter > 0 && (
+                                      <div className="text-[10px] font-semibold text-blue-700">
+                                        Sebagian • Sisa: {formatRp(sisaAfter)}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400">Ceklis untuk isi</span>
+                                )}
                               </td>
                             </tr>
                           );
@@ -1095,7 +1168,7 @@ export const PaymentPage: React.FC<Props> = ({
                             </button>
                           )}
                           {hasPerm(user, 'whatsapp:send') && (
-                            <button onClick={() => onOpenWhatsApp(tr.id)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold cursor-pointer">
+                            <button onClick={() => onOpenWhatsApp({ transaksiId: tr.id })} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold cursor-pointer">
                               <MessageCircle className="w-3 h-3" /> WA
                             </button>
                           )}
@@ -1195,10 +1268,18 @@ export const PaymentPage: React.FC<Props> = ({
                     </td>
                     <td className="px-4 py-2.5 text-right font-mono-num font-bold">{formatRp(m.nominal)}</td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-teal-800 font-bold">{formatRp(m.saldo_sesudah)}</td>
-                    <td className="px-4 py-2.5 text-right">
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
                       {m.kwitansi_id && (
-                        <button onClick={() => onOpenReceipt(m.kwitansi_id)} className="text-emerald-700 font-semibold hover:underline cursor-pointer">
-                          Cetak Bukti
+                        <button onClick={() => onOpenReceipt(m.kwitansi_id)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold cursor-pointer">
+                          <Printer className="w-3 h-3" /> Bukti
+                        </button>
+                      )}
+                      {hasPerm(user, 'whatsapp:send') && (m.jenis_mutasi === 'SETORAN' || m.jenis_mutasi === 'PENARIKAN') && (
+                        <button
+                          onClick={() => onOpenWhatsApp({ tabunganMutasiId: m.id })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold cursor-pointer"
+                        >
+                          <MessageCircle className="w-3 h-3" /> WA
                         </button>
                       )}
                     </td>

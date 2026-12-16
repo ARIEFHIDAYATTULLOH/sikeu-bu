@@ -358,6 +358,187 @@ export interface PaymentMethodInput {
   auto_verify_transfer?: boolean;
 }
 
+export interface CustomAllocationInput {
+  tagihan_id: string;
+  nominal: number;
+}
+
+function normalizeWaPhone(raw?: string | null): string {
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (digits.length < 9) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  return digits;
+}
+
+export async function prepareWhatsAppForTransaction(
+  db: DbClient,
+  user: AuthUser,
+  trxId: string,
+  baseUrl?: string
+): Promise<{ id: string; no_whatsapp: string; parent_name: string; pesan: string; wa_url: string; status: string } | null> {
+  const trx = await db.get<any>(
+    `SELECT tr.*, s.nis, s.nama_lengkap as siswa_nama, u.nama as unit_nama, k.nama_kelas
+     FROM transaksi tr
+     JOIN master_siswa s ON s.id = tr.siswa_id
+     JOIN master_unit u ON u.id = tr.unit_id
+     LEFT JOIN data_kelas k ON k.id = tr.kelas_id
+     WHERE tr.id = ?`,
+    [trxId]
+  );
+  if (!trx) return null;
+
+  // Strictly check parent with a registered WhatsApp number; if none -> skip silently (return null)
+  const parent = await db.get<any>(
+    `SELECT ot.nama_lengkap, ot.whatsapp FROM master_relasi_orang_tua r
+     JOIN master_orang_tua ot ON ot.id = r.orang_tua_id
+     WHERE r.siswa_id = ? AND TRIM(COALESCE(ot.whatsapp, '')) != ''
+     ORDER BY r.is_primary DESC LIMIT 1`,
+    [trx.siswa_id]
+  );
+  const phone = normalizeWaPhone(parent?.whatsapp);
+  if (!phone) return null;
+
+  const methods = await db.query<any>(`SELECT metode, nominal FROM transaksi_metode WHERE transaksi_id = ?`, [trx.id]);
+  const kw = await db.get<any>(`SELECT * FROM kwitansi WHERE transaksi_id = ?`, [trx.id]);
+  const allocations = await db.query<any>(
+    `SELECT a.nominal_dialokasikan, t.periode_label, t.sisa_tagihan, t.status as tagihan_status
+     FROM alokasi_pembayaran a JOIN tagihan t ON t.id = a.tagihan_id
+     WHERE a.transaksi_id = ?`,
+    [trx.id]
+  );
+  const sisaRow = await db.get<{ sisa: number }>(
+    `SELECT COALESCE(SUM(sisa_tagihan),0) as sisa FROM tagihan WHERE siswa_id = ? AND status != 'LUNAS' AND status != 'DIBATALKAN'`,
+    [trx.siswa_id]
+  );
+
+  const metodeStr = methods.map((m) => `${m.metode}: Rp${Number(m.nominal).toLocaleString('id-ID')}`).join(', ');
+  const origin = baseUrl || process.env.PUBLIC_BASE_URL || 'http://localhost:4000';
+
+  let pesan = '';
+  if (trx.status === 'PENDING_VERIFICATION') {
+    pesan = [
+      `Assalamu'alaikum Bapak/Ibu ${parent.nama_lengkap},`,
+      ``,
+      `Kami informasikan bahwa *bukti transfer pembayaran* telah kami terima dan saat ini berstatus *MENUNGGU VERIFIKASI (PENDING)* oleh bagian keuangan:`,
+      `• Nama Siswa: ${trx.siswa_nama} (NIS: ${trx.nis})`,
+      `• Unit / Kelas: ${trx.unit_nama} / ${trx.nama_kelas || '-'}`,
+      `• Tanggal: ${trx.tanggal}`,
+      `• No. Referensi: ${trx.no_transaksi}`,
+      `• Nominal Transfer: Rp${Number(trx.total_bayar).toLocaleString('id-ID')}`,
+      ``,
+      `Kwitansi resmi akan diterbitkan setelah mutasi bank selesai diverifikasi. Terima kasih.`,
+      `— Bagian Keuangan Yayasan Keluarga Muslim (SIKEU-BU)`,
+    ].join('\n');
+  } else {
+    const rincian = allocations
+      .map((a) => {
+        const sisaTxt = Number(a.sisa_tagihan) > 0 ? ` (Sisa: Rp${Number(a.sisa_tagihan).toLocaleString('id-ID')})` : ' (LUNAS)';
+        return `  - ${a.periode_label}: Rp${Number(a.nominal_dialokasikan).toLocaleString('id-ID')}${sisaTxt}`;
+      })
+      .join('\n');
+    const verifyLink = kw ? `${origin}/?verify=${kw.verify_token}` : '-';
+    pesan = [
+      `Assalamu'alaikum Bapak/Ibu ${parent.nama_lengkap},`,
+      ``,
+      `Terima kasih atas pembayaran pendidikan di *Yayasan Keluarga Muslim (Bustanul Ulum)*:`,
+      `• Nama Siswa: ${trx.siswa_nama} (NIS: ${trx.nis})`,
+      `• Unit / Kelas: ${trx.unit_nama} / ${trx.nama_kelas || '-'}`,
+      `• Tanggal: ${trx.tanggal}`,
+      `• No. Kwitansi: ${kw?.no_kwitansi || '-'}`,
+      `• Rincian Pembayaran:`,
+      rincian || `  - Total Pembayaran: Rp${Number(trx.total_bayar).toLocaleString('id-ID')}`,
+      `• Metode: ${metodeStr}`,
+      `• Total Dibayar: *Rp${Number(trx.total_bayar).toLocaleString('id-ID')}*`,
+      `• Total Sisa Kewajiban: Rp${Number(sisaRow?.sisa ?? 0).toLocaleString('id-ID')}`,
+      `• Bukti & Verifikasi QR: ${verifyLink}`,
+      ``,
+      `Jazakumullahu khairan katsiran.`,
+      `— Bagian Keuangan SIKEU-BU`,
+    ].join('\n');
+  }
+
+  const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(pesan)}`;
+  const id = uuidv4();
+  const now = new Date().toISOString();
+
+  await db.run(
+    `INSERT INTO whatsapp_logs (id, transaksi_id, kwitansi_id, siswa_id, no_whatsapp, pesan, status, operator_id, updated_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'PREPARED', ?, ?, ?)`,
+    [id, trx.id, kw?.id || null, trx.siswa_id, phone, pesan, user.id, now, now]
+  );
+
+  return { id, no_whatsapp: phone, parent_name: parent.nama_lengkap, pesan, wa_url: waUrl, status: 'PREPARED' };
+}
+
+export async function prepareWhatsAppForSavings(
+  db: DbClient,
+  user: AuthUser,
+  tabunganMutasiId: string,
+  baseUrl?: string
+): Promise<{ id: string; no_whatsapp: string; parent_name: string; pesan: string; wa_url: string; status: string } | null> {
+  const mut = await db.get<any>(
+    `SELECT tm.*, s.nis, s.nama_lengkap as siswa_nama, u.nama as unit_nama, k.nama_kelas
+     FROM tabungan_mutasi tm
+     JOIN master_siswa s ON s.id = tm.siswa_id
+     JOIN master_unit u ON u.id = tm.unit_id
+     LEFT JOIN data_kelas k ON k.id = s.kelas_id
+     WHERE tm.id = ?`,
+    [tabunganMutasiId]
+  );
+  if (!mut) return null;
+
+  const parent = await db.get<any>(
+    `SELECT ot.nama_lengkap, ot.whatsapp FROM master_relasi_orang_tua r
+     JOIN master_orang_tua ot ON ot.id = r.orang_tua_id
+     WHERE r.siswa_id = ? AND TRIM(COALESCE(ot.whatsapp, '')) != ''
+     ORDER BY r.is_primary DESC LIMIT 1`,
+    [mut.siswa_id]
+  );
+  const phone = normalizeWaPhone(parent?.whatsapp);
+  if (!phone) return null;
+
+  const kw = await db.get<any>(`SELECT * FROM kwitansi WHERE tabungan_mutasi_id = ?`, [mut.id]);
+  const origin = baseUrl || process.env.PUBLIC_BASE_URL || 'http://localhost:4000';
+  const verifyLink = kw ? `${origin}/?verify=${kw.verify_token}` : '-';
+  const jenisLabel =
+    mut.jenis_mutasi === 'SETORAN'
+      ? 'SETORAN TABUNGAN'
+      : mut.jenis_mutasi === 'PENARIKAN'
+      ? 'PENARIKAN TABUNGAN'
+      : mut.jenis_mutasi;
+
+  const pesan = [
+    `Assalamu'alaikum Bapak/Ibu ${parent.nama_lengkap},`,
+    ``,
+    `Kami informasikan transaksi *${jenisLabel}* di *Yayasan Keluarga Muslim (Bustanul Ulum)* telah berhasil dicatat:`,
+    `• Nama Siswa: ${mut.siswa_nama} (NIS: ${mut.nis})`,
+    `• Unit / Kelas: ${mut.unit_nama} / ${mut.nama_kelas || '-'}`,
+    `• Tanggal: ${mut.tanggal}`,
+    `• No. Bukti / Mutasi: ${kw?.no_kwitansi || mut.no_mutasi}`,
+    `• Jenis Transaksi: *${jenisLabel}*`,
+    `• Nominal: *Rp${Number(mut.nominal).toLocaleString('id-ID')}*`,
+    `• Saldo Sebelum: Rp${Number(mut.saldo_sebelum).toLocaleString('id-ID')}`,
+    `• Saldo Akhir Tabungan: *Rp${Number(mut.saldo_sesudah).toLocaleString('id-ID')}*`,
+    ...(mut.keterangan ? [`• Keterangan: ${mut.keterangan}`] : []),
+    `• Bukti & Verifikasi QR: ${verifyLink}`,
+    ``,
+    `Jazakumullahu khairan katsiran.`,
+    `— Bagian Keuangan SIKEU-BU`,
+  ].join('\n');
+
+  const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(pesan)}`;
+  const id = uuidv4();
+  const now = new Date().toISOString();
+
+  await db.run(
+    `INSERT INTO whatsapp_logs (id, transaksi_id, kwitansi_id, siswa_id, no_whatsapp, pesan, status, operator_id, updated_at, created_at)
+     VALUES (?, NULL, ?, ?, ?, ?, 'PREPARED', ?, ?, ?)`,
+    [id, kw?.id || null, mut.siswa_id, phone, pesan, user.id, now, now]
+  );
+
+  return { id, no_whatsapp: phone, parent_name: parent.nama_lengkap, pesan, wa_url: waUrl, status: 'PREPARED' };
+}
+
 /**
  * PRD §19: Payment Transaction Engine
  * - Combination methods (TUNAI + TRANSFER + TABUNGAN) stored separately
@@ -375,8 +556,10 @@ export async function createPaymentTransaction(
     tanggal: string;
     methods: PaymentMethodInput[];
     selected_tagihan_ids?: string[];
+    custom_allocations?: CustomAllocationInput[];
     idempotency_key?: string;
     catatan?: string;
+    base_url?: string;
   }
 ) {
   await assertYearEditable(db, params.tahun_ajaran_id);
@@ -425,9 +608,14 @@ export async function createPaymentTransaction(
     const trxId = uuidv4();
     const status = hasPendingTransfer ? 'PENDING_VERIFICATION' : 'SUCCESS';
 
+    const plannedAllocJson =
+      params.custom_allocations && params.custom_allocations.length > 0
+        ? JSON.stringify(params.custom_allocations)
+        : null;
+
     await tx.run(
-      `INSERT INTO transaksi (id, no_transaksi, tahun_ajaran_id, siswa_id, unit_id, kelas_id, tanggal, total_bayar, total_dialokasikan, kelebihan_bayar, status, operator_id, is_reversal, idempotency_key, catatan, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?)`,
+      `INSERT INTO transaksi (id, no_transaksi, tahun_ajaran_id, siswa_id, unit_id, kelas_id, tanggal, total_bayar, total_dialokasikan, kelebihan_bayar, status, operator_id, is_reversal, idempotency_key, catatan, planned_allocations_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 0, ?, ?, ?, ?)`,
       [
         trxId,
         noTransaksi,
@@ -441,6 +629,7 @@ export async function createPaymentTransaction(
         user.id,
         params.idempotency_key || null,
         params.catatan || null,
+        plannedAllocJson,
         now,
       ]
     );
@@ -480,7 +669,8 @@ export async function createPaymentTransaction(
         params.tanggal,
         totalBayar,
         params.methods,
-        params.selected_tagihan_ids
+        params.selected_tagihan_ids,
+        params.custom_allocations
       );
     }
 
@@ -489,14 +679,17 @@ export async function createPaymentTransaction(
       aksi: hasPendingTransfer ? 'CREATE_PAYMENT_PENDING_TRANSFER' : 'CREATE_PAYMENT_SUCCESS',
       modul: 'TRANSAKSI',
       record_id: trxId,
-      data_sesudah: { no_transaksi: noTransaksi, total_bayar: totalBayar, status, methods: params.methods },
+      data_sesudah: { no_transaksi: noTransaksi, total_bayar: totalBayar, status, methods: params.methods, custom_allocations: params.custom_allocations },
       keterangan: hasPendingTransfer
         ? `Input transfer pending ${noTransaksi} menunggu verifikasi`
         : `Pembayaran berhasil ${noTransaksi} Rp${totalBayar.toLocaleString('id-ID')}`,
     });
 
+    // Auto-prepare WhatsApp notification if parent has a registered WhatsApp number (else null -> silently ignored)
+    const whatsapp_ready = await prepareWhatsAppForTransaction(tx, user, trxId, params.base_url);
+
     const savedTrx = await tx.get(`SELECT * FROM transaksi WHERE id = ?`, [trxId]);
-    return { transaksi: savedTrx, ...allocationSummary };
+    return { transaksi: savedTrx, ...allocationSummary, whatsapp_ready };
   });
 }
 
@@ -510,7 +703,8 @@ async function finalizeVerifiedPayment(
   tanggal: string,
   totalBayar: number,
   methods: Array<{ metode: string; nominal: number }>,
-  selectedTagihanIds?: string[]
+  selectedTagihanIds?: string[],
+  customAllocations?: CustomAllocationInput[]
 ) {
   const now = new Date().toISOString();
 
@@ -524,39 +718,81 @@ async function finalizeVerifiedPayment(
     [siswa.id]
   );
 
-  // If authorized user specifically selected bills, prioritize those (still oldest-first within selection)
-  if (selectedTagihanIds && selectedTagihanIds.length > 0) {
-    const selectedSet = new Set(selectedTagihanIds);
-    const chosen = unpaidBills.filter((b) => selectedSet.has(b.id));
-    const rest = unpaidBills.filter((b) => !selectedSet.has(b.id));
-    unpaidBills = [...chosen, ...rest];
-  }
-
   let remaining = totalBayar;
   let totalAllocated = 0;
   const details: any[] = [];
+  const billById = new Map(unpaidBills.map((b) => [b.id, b]));
+  const updatedSisaMap = new Map<string, number>();
 
-  for (const bill of unpaidBills) {
-    if (remaining <= 0) break;
-    const due = Number(bill.sisa_tagihan);
-    const alloc = Math.min(remaining, due);
-    const newPaid = Number(bill.nominal_terbayar) + alloc;
-    const newSisa = Math.max(0, Number(bill.nominal_tagihan) - newPaid);
-    const newStatus = newSisa === 0 ? 'LUNAS' : 'SEBAGIAN';
+  // Step 1: Execute explicit per-bill partial/custom allocations first (e.g., Bangunan 1jt + SPP Agustus 200rb)
+  if (customAllocations && customAllocations.length > 0) {
+    for (const ca of customAllocations) {
+      if (remaining <= 0) break;
+      const reqAmt = Number(ca.nominal || 0);
+      if (reqAmt <= 0) continue;
+      const bill = billById.get(ca.tagihan_id);
+      if (!bill) continue;
+      const currentDue = updatedSisaMap.has(bill.id) ? updatedSisaMap.get(bill.id)! : Number(bill.sisa_tagihan);
+      if (currentDue <= 0) continue;
 
-    await tx.run(
-      `UPDATE tagihan SET nominal_terbayar = ?, sisa_tagihan = ?, status = ? WHERE id = ?`,
-      [newPaid, newSisa, newStatus, bill.id]
-    );
-    await tx.run(
-      `INSERT INTO alokasi_pembayaran (id, transaksi_id, tagihan_id, tahun_ajaran_tagihan_id, nominal_dialokasikan, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [uuidv4(), trxId, bill.id, bill.tahun_ajaran_id, alloc, now]
-    );
+      const alloc = Math.min(remaining, currentDue, reqAmt);
+      if (alloc <= 0) continue;
 
-    remaining -= alloc;
-    totalAllocated += alloc;
-    details.push({ tagihan_id: bill.id, periode_label: bill.periode_label, nominal_dialokasikan: alloc, sisa_tagihan: newSisa });
+      const newSisa = Math.max(0, currentDue - alloc);
+      const newPaid = Math.max(0, Number(bill.nominal_tagihan) - newSisa);
+      const newStatus = newSisa === 0 ? 'LUNAS' : 'SEBAGIAN';
+
+      await tx.run(
+        `UPDATE tagihan SET nominal_terbayar = ?, sisa_tagihan = ?, status = ? WHERE id = ?`,
+        [newPaid, newSisa, newStatus, bill.id]
+      );
+      await tx.run(
+        `INSERT INTO alokasi_pembayaran (id, transaksi_id, tagihan_id, tahun_ajaran_tagihan_id, nominal_dialokasikan, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [uuidv4(), trxId, bill.id, bill.tahun_ajaran_id, alloc, now]
+      );
+
+      updatedSisaMap.set(bill.id, newSisa);
+      remaining -= alloc;
+      totalAllocated += alloc;
+      details.push({ tagihan_id: bill.id, periode_label: bill.periode_label, nominal_dialokasikan: alloc, sisa_tagihan: newSisa });
+    }
+  }
+
+  // Step 2: Allocate any remaining amount FIFO (prioritizing selectedTagihanIds if specified)
+  if (remaining > 0) {
+    if (selectedTagihanIds && selectedTagihanIds.length > 0) {
+      const selectedSet = new Set(selectedTagihanIds);
+      const chosen = unpaidBills.filter((b) => selectedSet.has(b.id));
+      const rest = unpaidBills.filter((b) => !selectedSet.has(b.id));
+      unpaidBills = [...chosen, ...rest];
+    }
+
+    for (const bill of unpaidBills) {
+      if (remaining <= 0) break;
+      const currentDue = updatedSisaMap.has(bill.id) ? updatedSisaMap.get(bill.id)! : Number(bill.sisa_tagihan);
+      if (currentDue <= 0) continue;
+
+      const alloc = Math.min(remaining, currentDue);
+      const newSisa = Math.max(0, currentDue - alloc);
+      const newPaid = Math.max(0, Number(bill.nominal_tagihan) - newSisa);
+      const newStatus = newSisa === 0 ? 'LUNAS' : 'SEBAGIAN';
+
+      await tx.run(
+        `UPDATE tagihan SET nominal_terbayar = ?, sisa_tagihan = ?, status = ? WHERE id = ?`,
+        [newPaid, newSisa, newStatus, bill.id]
+      );
+      await tx.run(
+        `INSERT INTO alokasi_pembayaran (id, transaksi_id, tagihan_id, tahun_ajaran_tagihan_id, nominal_dialokasikan, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [uuidv4(), trxId, bill.id, bill.tahun_ajaran_id, alloc, now]
+      );
+
+      updatedSisaMap.set(bill.id, newSisa);
+      remaining -= alloc;
+      totalAllocated += alloc;
+      details.push({ tagihan_id: bill.id, periode_label: bill.periode_label, nominal_dialokasikan: alloc, sisa_tagihan: newSisa });
+    }
   }
 
   const overpayment = Math.max(0, remaining);
@@ -658,7 +894,8 @@ export async function verifyTransferTransaction(
   user: AuthUser,
   trxId: string,
   decision: 'VERIFIED' | 'REJECTED',
-  rejectReason?: string
+  rejectReason?: string,
+  baseUrl?: string
 ) {
   const trx = await db.get<any>(`SELECT * FROM transaksi WHERE id = ?`, [trxId]);
   if (!trx) throw new Error('Transaksi tidak ditemukan.');
@@ -694,6 +931,15 @@ export async function verifyTransferTransaction(
       [user.id, now, trxId]
     );
 
+    let plannedAllocs: CustomAllocationInput[] | undefined;
+    if (trx.planned_allocations_json) {
+      try {
+        plannedAllocs = JSON.parse(trx.planned_allocations_json);
+      } catch {
+        plannedAllocs = undefined;
+      }
+    }
+
     const res = await finalizeVerifiedPayment(
       tx,
       user,
@@ -703,7 +949,9 @@ export async function verifyTransferTransaction(
       siswa,
       trx.tanggal,
       Number(trx.total_bayar),
-      methods
+      methods,
+      undefined,
+      plannedAllocs
     );
 
     await writeAuditLog(tx, {
@@ -715,7 +963,8 @@ export async function verifyTransferTransaction(
       keterangan: `Transfer ${trx.no_transaksi} diverifikasi dan dialokasikan. Kwitansi: ${res.kwitansi?.no_kwitansi}`,
     });
 
-    return { status: 'SUCCESS', transaksi_id: trxId, ...res };
+    const whatsapp_ready = await prepareWhatsAppForTransaction(tx, user, trxId, baseUrl);
+    return { status: 'SUCCESS', transaksi_id: trxId, ...res, whatsapp_ready };
   });
 }
 
@@ -869,6 +1118,7 @@ export async function createSavingsMutation(
     jenis_mutasi: 'SALDO_AWAL' | 'SETORAN' | 'PENARIKAN' | 'KOREKSI';
     nominal: number;
     keterangan?: string;
+    base_url?: string;
   }
 ) {
   await assertYearEditable(db, params.tahun_ajaran_id);
@@ -919,8 +1169,14 @@ export async function createSavingsMutation(
       keterangan: `${params.jenis_mutasi} tabungan ${siswa.nama_lengkap} sebesar Rp${amt.toLocaleString('id-ID')}`,
     });
 
+    // Auto-prepare WhatsApp notification for Setoran & Penarikan if parent has registered WhatsApp (else null -> silently ignored)
+    let whatsapp_ready = null;
+    if (params.jenis_mutasi === 'SETORAN' || params.jenis_mutasi === 'PENARIKAN') {
+      whatsapp_ready = await prepareWhatsAppForSavings(tx, user, id, params.base_url);
+    }
+
     const mutasi = await tx.get(`SELECT * FROM tabungan_mutasi WHERE id = ?`, [id]);
-    return { mutasi, kwitansi };
+    return { mutasi, kwitansi, whatsapp_ready };
   });
 }
 

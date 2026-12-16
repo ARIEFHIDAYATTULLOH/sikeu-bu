@@ -11,6 +11,8 @@ import {
   generateAnnualInstallmentPackage,
   generateMonthlySppBills,
   getStudentSavingsBalance,
+  prepareWhatsAppForSavings,
+  prepareWhatsAppForTransaction,
   reverseTransaction,
   verifyTransferTransaction,
 } from '../services/financeService.js';
@@ -440,7 +442,8 @@ router.get('/transaksi', requireAuth, async (req: AuthedRequest, res) => {
 router.post('/transaksi', requireAuth, requirePermission('transaksi:create'), async (req: AuthedRequest, res) => {
   try {
     const db = await getDb();
-    const result = await createPaymentTransaction(db, req.user!, req.body);
+    const baseUrl = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const result = await createPaymentTransaction(db, req.user!, { ...req.body, base_url: baseUrl });
     res.status(201).json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -455,7 +458,8 @@ router.post('/transaksi/:id/verify', requireAuth, requirePermission('transaksi:v
       return;
     }
     const db = await getDb();
-    const result = await verifyTransferTransaction(db, req.user!, String(req.params.id), decision, reject_reason);
+    const baseUrl = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const result = await verifyTransferTransaction(db, req.user!, String(req.params.id), decision, reject_reason, baseUrl);
     res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -513,7 +517,8 @@ router.get('/tabungan', requireAuth, requirePermission('tabungan:view'), async (
 router.post('/tabungan', requireAuth, requirePermission('tabungan:write'), async (req: AuthedRequest, res) => {
   try {
     const db = await getDb();
-    const result = await createSavingsMutation(db, req.user!, req.body);
+    const baseUrl = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const result = await createSavingsMutation(db, req.user!, { ...req.body, base_url: baseUrl });
     res.status(201).json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -840,93 +845,18 @@ router.post('/kwitansi/:id/reprint', requireAuth, requirePermission('kwitansi:pr
 // ============================================================================
 router.post('/whatsapp/prepare', requireAuth, requirePermission('whatsapp:send'), async (req: AuthedRequest, res) => {
   try {
-    const { transaksi_id } = req.body || {};
+    const { transaksi_id, tabungan_mutasi_id } = req.body || {};
     const db = await getDb();
-    const trx = await db.get<any>(
-      `SELECT tr.*, s.nis, s.nama_lengkap as siswa_nama, u.nama as unit_nama, k.nama_kelas
-       FROM transaksi tr
-       JOIN master_siswa s ON s.id = tr.siswa_id
-       JOIN master_unit u ON u.id = tr.unit_id
-       LEFT JOIN data_kelas k ON k.id = tr.kelas_id
-       WHERE tr.id = ?`,
-      [transaksi_id]
-    );
-    if (!trx) {
-      res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
+    const baseUrl = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const waData = tabungan_mutasi_id
+      ? await prepareWhatsAppForSavings(db, req.user!, String(tabungan_mutasi_id), baseUrl)
+      : await prepareWhatsAppForTransaction(db, req.user!, String(transaksi_id), baseUrl);
+
+    if (!waData) {
+      res.status(404).json({ error: 'Orang tua siswa belum mendaftarkan nomor WhatsApp atau data transaksi tidak ditemukan.' });
       return;
     }
-
-    const parent = await db.get<any>(
-      `SELECT ot.nama_lengkap, ot.whatsapp FROM master_relasi_orang_tua r
-       JOIN master_orang_tua ot ON ot.id = r.orang_tua_id
-       WHERE r.siswa_id = ? ORDER BY r.is_primary DESC LIMIT 1`,
-      [trx.siswa_id]
-    );
-    const methods = await db.query<any>(`SELECT metode, nominal FROM transaksi_metode WHERE transaksi_id = ?`, [trx.id]);
-    const kw = await db.get<any>(`SELECT * FROM kwitansi WHERE transaksi_id = ?`, [trx.id]);
-    const allocations = await db.query<any>(
-      `SELECT a.nominal_dialokasikan, t.periode_label FROM alokasi_pembayaran a JOIN tagihan t ON t.id = a.tagihan_id WHERE a.transaksi_id = ?`,
-      [trx.id]
-    );
-    const sisaRow = await db.get<{ sisa: number }>(
-      `SELECT COALESCE(SUM(sisa_tagihan),0) as sisa FROM tagihan WHERE siswa_id = ? AND status != 'LUNAS' AND status != 'DIBATALKAN'`,
-      [trx.siswa_id]
-    );
-
-    const metodeStr = methods.map((m) => `${m.metode}: Rp${Number(m.nominal).toLocaleString('id-ID')}`).join(', ');
-    const baseUrl = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
-
-    let pesan = '';
-    if (trx.status === 'PENDING_VERIFICATION') {
-      // PRD §24.2: Pending transfer MUST NOT state payment succeeded!
-      pesan = [
-        `Assalamu'alaikum Bapak/Ibu ${parent?.nama_lengkap || 'Wali Siswa'},`,
-        ``,
-        `Kami informasikan bahwa *bukti transfer pembayaran* telah kami terima dan saat ini berstatus *MENUNGGU VERIFIKASI (PENDING)* oleh bagian keuangan:`,
-        `• Nama Siswa: ${trx.siswa_nama} (NIS: ${trx.nis})`,
-        `• Unit / Kelas: ${trx.unit_nama} / ${trx.nama_kelas || '-'}`,
-        `• Tanggal: ${trx.tanggal}`,
-        `• No. Referensi: ${trx.no_transaksi}`,
-        `• Nominal Transfer: Rp${Number(trx.total_bayar).toLocaleString('id-ID')}`,
-        ``,
-        `Kwitansi resmi akan diterbitkan setelah mutasi bank selesai diverifikasi. Terima kasih.`,
-        `— Bagian Keuangan Yayasan Keluarga Muslim (SIKEU-BU)`,
-      ].join('\n');
-    } else {
-      const rincian = allocations.map((a) => `  - ${a.periode_label}: Rp${Number(a.nominal_dialokasikan).toLocaleString('id-ID')}`).join('\n');
-      const verifyLink = kw ? `${baseUrl}/?verify=${kw.verify_token}` : '-';
-      pesan = [
-        `Assalamu'alaikum Bapak/Ibu ${parent?.nama_lengkap || 'Wali Siswa'},`,
-        ``,
-        `Terima kasih atas pembayaran pendidikan di *Yayasan Keluarga Muslim (Bustanul Ulum)*:`,
-        `• Nama Siswa: ${trx.siswa_nama} (NIS: ${trx.nis})`,
-        `• Unit / Kelas: ${trx.unit_nama} / ${trx.nama_kelas || '-'}`,
-        `• Tanggal: ${trx.tanggal}`,
-        `• No. Kwitansi: ${kw?.no_kwitansi || '-'}`,
-        `• Rincian Pembayaran:`,
-        rincian || `  - Total Pembayaran: Rp${Number(trx.total_bayar).toLocaleString('id-ID')}`,
-        `• Metode: ${metodeStr}`,
-        `• Total Dibayar: *Rp${Number(trx.total_bayar).toLocaleString('id-ID')}*`,
-        `• Sisa Kewajiban: Rp${Number(sisaRow?.sisa ?? 0).toLocaleString('id-ID')}`,
-        `• Verifikasi Kwitansi: ${verifyLink}`,
-        ``,
-        `Jazakumullahu khairan katsiran.`,
-        `— Bagian Keuangan SIKEU-BU`,
-      ].join('\n');
-    }
-
-    const phone = String(parent?.whatsapp || '').replace(/[^0-9]/g, '');
-    const waUrl = `https://wa.me/${phone}?text=${encodeURIComponent(pesan)}`;
-    const id = uuidv4();
-    const now = new Date().toISOString();
-
-    await db.run(
-      `INSERT INTO whatsapp_logs (id, transaksi_id, kwitansi_id, siswa_id, no_whatsapp, pesan, status, operator_id, updated_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'PREPARED', ?, ?, ?)`,
-      [id, trx.id, kw?.id || null, trx.siswa_id, phone, pesan, req.user!.id, now, now]
-    );
-
-    res.status(201).json({ id, no_whatsapp: phone, pesan, wa_url: waUrl, status: 'PREPARED' });
+    res.status(201).json(waData);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
