@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Wallet, FileCheck2, Lock, CheckCircle2, XCircle, Plus, ShieldAlert } from 'lucide-react';
 import { apiFetch, AuthUser, formatDate, formatRp, hasPerm } from '../lib/api';
+import { ConfirmModal, ConfirmModalConfig, RupiahInput } from '../components/UiKit';
 
 interface Props {
   user: AuthUser;
@@ -32,6 +33,7 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
     saldo_fisik: 0,
     catatan: '',
   });
+  const [confirmCfg, setConfirmCfg] = useState<ConfirmModalConfig | null>(null);
 
   async function loadAll() {
     const [st] = await Promise.all([apiFetch('/settings')]);
@@ -63,18 +65,31 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
     }
   }
 
-  async function handleDecide(expId: string, decision: 'APPROVED' | 'REJECTED') {
-    const alasan_penolakan = decision === 'REJECTED' ? window.prompt('Alasan penolakan pengeluaran:') || 'Tidak sesuai anggaran' : undefined;
-    try {
-      await apiFetch(`/pengeluaran/${expId}/decide`, {
-        method: 'POST',
-        body: JSON.stringify({ decision, alasan_penolakan }),
-      });
-      onNotify(decision === 'APPROVED' ? 'Pengeluaran disetujui & otomatis tercatat pada KAS SEKOLAH!' : 'Pengajuan pengeluaran ditolak.');
-      loadAll();
-    } catch (err: any) {
-      onNotify(err.message, true);
-    }
+  function handleDecide(ex: any, decision: 'APPROVED' | 'REJECTED') {
+    setConfirmCfg({
+      title: decision === 'APPROVED' ? `Setujui Pengeluaran ${ex.no_pengajuan}` : `Tolak Pengeluaran ${ex.no_pengajuan}`,
+      description:
+        decision === 'APPROVED'
+          ? `Pengeluaran "${ex.deskripsi}" sebesar ${formatRp(ex.nominal)} untuk ${ex.penerima} akan disetujui dan langsung mengurangi saldo KAS SEKOLAH.`
+          : `Pengajuan "${ex.deskripsi}" (${formatRp(ex.nominal)}) akan ditolak dan tidak memengaruhi KAS SEKOLAH.`,
+      confirmLabel: decision === 'APPROVED' ? 'Ya, Setujui & Catat ke Kas' : 'Tolak Pengajuan',
+      tone: decision === 'APPROVED' ? 'emerald' : 'danger',
+      requireInput: decision === 'REJECTED',
+      inputLabel: 'Alasan Penolakan *',
+      inputPlaceholder: 'Contoh: Anggaran belum sesuai / lampiran kurang lengkap',
+      onConfirm: async (reason) => {
+        try {
+          await apiFetch(`/pengeluaran/${ex.id}/decide`, {
+            method: 'POST',
+            body: JSON.stringify({ decision, alasan_penolakan: reason || undefined }),
+          });
+          onNotify(decision === 'APPROVED' ? 'Pengeluaran disetujui & otomatis tercatat pada KAS SEKOLAH!' : 'Pengajuan pengeluaran ditolak.');
+          loadAll();
+        } catch (err: any) {
+          onNotify(err.message, true);
+        }
+      },
+    });
   }
 
   async function submitCloseCash(e: React.FormEvent) {
@@ -162,8 +177,8 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
                   <input value={expForm.penerima} onChange={(e) => setExpForm({ ...expForm, penerima: e.target.value })} required placeholder="Vendor / Toko" className="w-full px-3 py-2 rounded-xl border border-slate-200" />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Nominal (Rp) *</label>
-                  <input type="number" min={1} value={expForm.nominal} onChange={(e) => setExpForm({ ...expForm, nominal: Number(e.target.value) })} required className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono-num" />
+                  <label className="block font-semibold text-slate-600 mb-1">Nominal *</label>
+                  <RupiahInput value={expForm.nominal} onChange={(v) => setExpForm({ ...expForm, nominal: v })} required />
                 </div>
               </div>
               <div className="flex justify-end">
@@ -217,10 +232,10 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
                             </span>
                           ) : (
                             <div className="space-x-1.5">
-                              <button onClick={() => handleDecide(ex.id, 'APPROVED')} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer">
+                              <button onClick={() => handleDecide(ex, 'APPROVED')} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer">
                                 <CheckCircle2 className="w-3 h-3" /> Setujui
                               </button>
-                              <button onClick={() => handleDecide(ex.id, 'REJECTED')} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold cursor-pointer">
+                              <button onClick={() => handleDecide(ex, 'REJECTED')} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold cursor-pointer">
                                 <XCircle className="w-3 h-3" /> Tolak
                               </button>
                             </div>
@@ -291,12 +306,12 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
                   <input type="date" value={closeForm.tanggal} onChange={(e) => setCloseForm({ ...closeForm, tanggal: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-slate-200" />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Saldo Awal Hari Ini (Rp)</label>
-                  <input type="number" value={closeForm.saldo_awal} onChange={(e) => setCloseForm({ ...closeForm, saldo_awal: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono-num" />
+                  <label className="block font-semibold text-slate-600 mb-1">Saldo Awal Hari Ini</label>
+                  <RupiahInput value={closeForm.saldo_awal} onChange={(v) => setCloseForm({ ...closeForm, saldo_awal: v })} />
                 </div>
                 <div className="col-span-2">
-                  <label className="block font-semibold text-slate-600 mb-1">Saldo Fisik Kasir (Rp)</label>
-                  <input type="number" value={closeForm.saldo_fisik} onChange={(e) => setCloseForm({ ...closeForm, saldo_fisik: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono-num" />
+                  <label className="block font-semibold text-slate-600 mb-1">Saldo Fisik Kasir</label>
+                  <RupiahInput value={closeForm.saldo_fisik} onChange={(v) => setCloseForm({ ...closeForm, saldo_fisik: v })} />
                 </div>
                 <div className="col-span-2">
                   <label className="block font-semibold text-slate-600 mb-1">Catatan Pemeriksaan Selisih</label>
@@ -328,6 +343,7 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
           </div>
         </div>
       )}
+      <ConfirmModal config={confirmCfg} onClose={() => setConfirmCfg(null)} />
     </div>
   );
 };

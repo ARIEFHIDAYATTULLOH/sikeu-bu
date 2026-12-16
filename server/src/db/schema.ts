@@ -466,4 +466,15 @@ CREATE INDEX IF NOT EXISTS idx_audit_waktu ON master_audit_log(waktu);
 
 export async function initializeSchema(db: DbAdapter): Promise<void> {
   await db.exec(SCHEMA_SQL);
+  // Safe additive migrations for existing cloud databases (e.g., Neon PostgreSQL)
+  const alterStatements = [
+    `ALTER TABLE master_pengaturan ADD COLUMN hide_demo_login INTEGER NOT NULL DEFAULT 0`,
+  ];
+  for (const stmt of alterStatements) {
+    try {
+      await db.exec(stmt);
+    } catch {
+      // Column already exists
+    }
+  }
 }

@@ -31,6 +31,21 @@ router.get('/health', async (_req, res) => {
   });
 });
 
+// Public app config for Login Page (hide demo accounts toggle + Google OAuth Client ID)
+router.get('/public/config', async (_req, res) => {
+  try {
+    const db = await getDb();
+    const row = await db.get<any>(`SELECT nama_yayasan, hide_demo_login FROM master_pengaturan LIMIT 1`);
+    res.json({
+      nama_yayasan: row?.nama_yayasan || 'Yayasan Keluarga Muslim (Bustanul Ulum)',
+      show_demo_accounts: Number(row?.hide_demo_login ?? 0) !== 1,
+      google_client_id: process.env.GOOGLE_CLIENT_ID?.trim() || null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/public/verify/:token', async (req, res) => {
   try {
     const db = await getDb();
@@ -250,6 +265,42 @@ router.post('/auth/logout', requireAuth, async (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
+// Self-service Change Password (Paket C)
+router.post('/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const { old_password, new_password } = req.body || {};
+    if (!old_password || !new_password) {
+      res.status(400).json({ error: 'Password lama dan password baru wajib diisi.' });
+      return;
+    }
+    if (String(new_password).length < 8) {
+      res.status(400).json({ error: 'Password baru minimal 8 karakter.' });
+      return;
+    }
+    const db = await getDb();
+    const row = await db.get<any>(`SELECT id, password_hash FROM master_pengguna WHERE id = ?`, [req.user!.id]);
+    if (!row || !verifyPassword(String(old_password), row.password_hash)) {
+      res.status(400).json({ error: 'Password lama tidak sesuai.' });
+      return;
+    }
+    await db.run(`UPDATE master_pengguna SET password_hash = ?, updated_at = ? WHERE id = ?`, [
+      hashPassword(String(new_password)),
+      new Date().toISOString(),
+      req.user!.id,
+    ]);
+    await writeAuditLog(db, {
+      user: req.user,
+      aksi: 'CHANGE_OWN_PASSWORD',
+      modul: 'AUTH',
+      record_id: req.user!.id,
+      keterangan: `Pengguna ${req.user!.username} mengganti password akunnya sendiri`,
+    });
+    res.json({ ok: true, message: 'Password berhasil diperbarui.' });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // ============================================================================
 // PROFIL YAYASAN & PENGATURAN (PRD §6)
 // ============================================================================
@@ -275,7 +326,7 @@ router.put('/settings', requireAuth, requirePermission('settings:manage'), async
       `UPDATE master_pengaturan
        SET nama_yayasan = ?, alamat = ?, telepon = ?, email = ?, logo_url = ?, identitas_dokumen = ?,
            kop_kwitansi = ?, format_no_kwitansi = ?, diskon_pelunasan_persen = ?, pejabat_alternatif_id = ?,
-           bank_accounts_json = ?, expense_categories_json = ?, updated_at = ?
+           bank_accounts_json = ?, expense_categories_json = ?, hide_demo_login = ?, updated_at = ?
        WHERE id = ?`,
       [
         b.nama_yayasan ?? before.nama_yayasan,
@@ -290,6 +341,7 @@ router.put('/settings', requireAuth, requirePermission('settings:manage'), async
         b.pejabat_alternatif_id ?? before.pejabat_alternatif_id,
         JSON.stringify(b.bank_accounts ?? JSON.parse(before.bank_accounts_json || '[]')),
         JSON.stringify(b.expense_categories ?? JSON.parse(before.expense_categories_json || '[]')),
+        b.hide_demo_login !== undefined ? (b.hide_demo_login ? 1 : 0) : Number(before.hide_demo_login ?? 0),
         now,
         before.id,
       ]
@@ -1004,6 +1056,86 @@ router.put('/siswa/:id', requireAuth, requirePermission('master:write'), async (
   }
 });
 
+// Mass Class Promotion & Alumni Graduation Wizard (Paket B — preserves keanggotaan_siswa history & old arrears!)
+router.post('/siswa/promosi-massal', requireAuth, requirePermission('master:write'), async (req: AuthedRequest, res) => {
+  try {
+    const { siswa_ids, mode, target_tahun_ajaran_id, target_kelas_id, catatan } = req.body || {};
+    if (!Array.isArray(siswa_ids) || siswa_ids.length === 0) {
+      res.status(400).json({ error: 'Pilih minimal satu siswa untuk diproses.' });
+      return;
+    }
+    if (!['NAIK_KELAS', 'ALUMNI'].includes(mode)) {
+      res.status(400).json({ error: 'Mode harus NAIK_KELAS atau ALUMNI.' });
+      return;
+    }
+    const db = await getDb();
+    let targetKelas: any = null;
+    if (mode === 'NAIK_KELAS') {
+      if (!target_tahun_ajaran_id || !target_kelas_id) {
+        res.status(400).json({ error: 'Tahun ajaran tujuan dan kelas tujuan wajib dipilih.' });
+        return;
+      }
+      await assertYearEditable(db, target_tahun_ajaran_id);
+      targetKelas = await db.get<any>(`SELECT * FROM data_kelas WHERE id = ?`, [target_kelas_id]);
+      if (!targetKelas) {
+        res.status(404).json({ error: 'Kelas tujuan tidak ditemukan.' });
+        return;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const today = now.slice(0, 10);
+    let processed = 0;
+
+    await db.transaction(async (tx) => {
+      for (const sid of siswa_ids) {
+        const siswa = await tx.get<any>(`SELECT * FROM master_siswa WHERE id = ?`, [sid]);
+        if (!siswa) continue;
+
+        if (mode === 'ALUMNI') {
+          await tx.run(
+            `UPDATE master_siswa SET status = 'ALUMNI', tanggal_keluar = ?, updated_at = ? WHERE id = ?`,
+            [today, now, sid]
+          );
+          await tx.run(
+            `UPDATE keanggotaan_siswa SET status = 'LULUS', tanggal_berakhir = ?
+             WHERE siswa_id = ? AND status = 'AKTIF' AND tanggal_berakhir IS NULL`,
+            [today, sid]
+          );
+        } else {
+          await tx.run(
+            `UPDATE master_siswa SET unit_id = ?, jenjang_id = ?, kelas_id = ?, status = 'AKTIF', updated_at = ? WHERE id = ?`,
+            [targetKelas.unit_id, targetKelas.jenjang_id, targetKelas.id, now, sid]
+          );
+          await tx.run(
+            `UPDATE keanggotaan_siswa SET status = 'NAIK_KELAS', tanggal_berakhir = ?
+             WHERE siswa_id = ? AND status = 'AKTIF' AND tanggal_berakhir IS NULL`,
+            [today, sid]
+          );
+          await tx.run(
+            `INSERT INTO keanggotaan_siswa (id, tahun_ajaran_id, siswa_id, unit_id, jenjang_id, kelas_id, status, tanggal_mulai, catatan, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'AKTIF', ?, ?, ?)`,
+            [uuidv4(), target_tahun_ajaran_id, sid, targetKelas.unit_id, targetKelas.jenjang_id, targetKelas.id, today, catatan || 'Kenaikan kelas massal', now]
+          );
+        }
+        processed++;
+      }
+
+      await writeAuditLog(tx, {
+        user: req.user,
+        aksi: mode === 'ALUMNI' ? 'KELULUSAN_ALUMNI_MASSAL' : 'KENAIKAN_KELAS_MASSAL',
+        modul: 'SISWA',
+        data_sesudah: { mode, count: processed, target_kelas_id, target_tahun_ajaran_id },
+        keterangan: `${mode === 'ALUMNI' ? 'Kelulusan alumni' : 'Kenaikan kelas'} massal sebanyak ${processed} siswa (riwayat kelas & piutang terjaga)`,
+      });
+    });
+
+    res.json({ processed, mode });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 // ============================================================================
 // ORANG TUA / WALI & RELASI MULTI-ANAK (PRD §13)
 // ============================================================================
@@ -1215,6 +1347,36 @@ router.get('/excel/export/:entity', requireAuth, requirePermission('master:impor
         { header: 'NOMINAL', key: 'nominal', width: 18 },
       ];
       rows = await db.query<any>(`SELECT no_mutasi, tanggal, jenis_transaksi, kategori, sumber, tujuan, metode, nominal FROM kas_mutasi ORDER BY tanggal DESC, created_at DESC`);
+    } else if (entity === 'pengeluaran') {
+      cols = [
+        { header: 'NO_PENGAJUAN', key: 'no_pengajuan', width: 22 },
+        { header: 'TANGGAL', key: 'tanggal', width: 14 },
+        { header: 'UNIT', key: 'unit_kode', width: 14 },
+        { header: 'KATEGORI', key: 'kategori', width: 26 },
+        { header: 'DESKRIPSI', key: 'deskripsi', width: 32 },
+        { header: 'PENERIMA', key: 'penerima', width: 22 },
+        { header: 'NOMINAL', key: 'nominal', width: 18 },
+        { header: 'STATUS', key: 'status', width: 18 },
+      ];
+      rows = await db.query<any>(
+        `SELECT p.no_pengajuan, p.tanggal, u.kode as unit_kode, p.kategori, p.deskripsi, p.penerima, p.nominal, p.status
+         FROM pengeluaran p JOIN master_unit u ON u.id = p.unit_id ORDER BY p.tanggal DESC, p.created_at DESC`
+      );
+    } else if (entity === 'tabungan') {
+      cols = [
+        { header: 'NO_MUTASI', key: 'no_mutasi', width: 22 },
+        { header: 'TANGGAL', key: 'tanggal', width: 14 },
+        { header: 'UNIT', key: 'unit_kode', width: 14 },
+        { header: 'NIS', key: 'nis', width: 16 },
+        { header: 'SISWA', key: 'siswa_nama', width: 28 },
+        { header: 'JENIS_MUTASI', key: 'jenis_mutasi', width: 16 },
+        { header: 'NOMINAL', key: 'nominal', width: 16 },
+        { header: 'SALDO_SESUDAH', key: 'saldo_sesudah', width: 18 },
+      ];
+      rows = await db.query<any>(
+        `SELECT tm.no_mutasi, tm.tanggal, u.kode as unit_kode, s.nis, s.nama_lengkap as siswa_nama, tm.jenis_mutasi, tm.nominal, tm.saldo_sesudah
+         FROM tabungan_mutasi tm JOIN master_siswa s ON s.id = tm.siswa_id JOIN master_unit u ON u.id = tm.unit_id ORDER BY tm.created_at DESC`
+      );
     } else {
       res.status(400).json({ error: 'Entity ekspor tidak dikenali.' });
       return;
@@ -1398,6 +1560,93 @@ router.post('/backup/:id/verify', requireAuth, requirePermission('backup:manage'
   });
 
   res.json({ intact, expected_sha256: snap.sha256, actual_sha256: actualHash, table_counts: tableCounts });
+});
+
+// Guarded Backup Restore (PRD §29.2 — verifies SHA-256, requires confirmation phrase, logs to Audit Log)
+router.post('/backup/:id/restore', requireAuth, requirePermission('backup:manage'), async (req: AuthedRequest, res) => {
+  try {
+    const { confirm_phrase, alasan } = req.body || {};
+    if (confirm_phrase !== 'RESTORE-SIKEU-BU') {
+      res.status(400).json({ error: 'Konfirmasi gagal. Ketik tepat "RESTORE-SIKEU-BU" untuk melanjutkan pemulihan.' });
+      return;
+    }
+    const db = await getDb();
+    const snap = await db.get<any>(`SELECT * FROM backup_snapshots WHERE id = ?`, [req.params.id]);
+    if (!snap) {
+      res.status(404).json({ error: 'Snapshot backup tidak ditemukan.' });
+      return;
+    }
+    const actualHash = crypto.createHash('sha256').update(snap.payload_json).digest('hex');
+    if (actualHash !== snap.sha256) {
+      res.status(400).json({ error: 'Integritas file backup gagal (SHA-256 tidak cocok). Pemulihan dibatalkan.' });
+      return;
+    }
+    const parsed = JSON.parse(snap.payload_json);
+    const tablesData: Record<string, any[]> = parsed.tables || {};
+    let restoredRows = 0;
+
+    // Master tables referenced by master_pengguna use UPSERT so active user FKs never break
+    const upsertTables: Array<{ name: string; pk: string }> = [
+      { name: 'master_pengaturan', pk: 'id' },
+      { name: 'master_roles', pk: 'code' },
+      { name: 'master_unit', pk: 'id' },
+      { name: 'master_jenjang', pk: 'id' },
+      { name: 'master_level', pk: 'id' },
+      { name: 'master_tahun_ajaran', pk: 'id' },
+      { name: 'master_jenis_pembayaran', pk: 'id' },
+    ];
+    const replaceTables = BACKUP_TABLES.filter((t) => !upsertTables.some((u) => u.name === t));
+
+    await db.transaction(async (tx) => {
+      // 1. Delete operational/child tables in reverse FK order
+      for (const table of [...replaceTables].reverse()) {
+        if (Array.isArray(tablesData[table])) {
+          await tx.run(`DELETE FROM ${table}`);
+        }
+      }
+      // 2. Upsert master reference tables safely
+      for (const { name, pk } of upsertTables) {
+        const rows = tablesData[name];
+        if (!Array.isArray(rows) || rows.length === 0) continue;
+        for (const row of rows) {
+          const keys = Object.keys(row);
+          const placeholders = keys.map(() => '?').join(', ');
+          const updates = keys.filter((k) => k !== pk).map((k) => `${k} = EXCLUDED.${k}`).join(', ');
+          await tx.run(
+            `INSERT INTO ${name} (${keys.join(', ')}) VALUES (${placeholders}) ON CONFLICT (${pk}) DO UPDATE SET ${updates}`,
+            keys.map((k) => row[k])
+          );
+          restoredRows++;
+        }
+      }
+      // 3. Re-insert operational tables in forward FK order
+      for (const table of replaceTables) {
+        const rows = tablesData[table];
+        if (!Array.isArray(rows) || rows.length === 0) continue;
+        for (const row of rows) {
+          const keys = Object.keys(row);
+          const placeholders = keys.map(() => '?').join(', ');
+          await tx.run(
+            `INSERT INTO ${table} (${keys.join(', ')}) VALUES (${placeholders})`,
+            keys.map((k) => row[k])
+          );
+          restoredRows++;
+        }
+      }
+      await writeAuditLog(tx, {
+        user: req.user,
+        aksi: 'RESTORE_BACKUP',
+        modul: 'BACKUP',
+        record_id: snap.id,
+        data_sesudah: { nama_file: snap.nama_file, restored_rows: restoredRows, alasan },
+        keterangan: `Pemulihan database dari ${snap.nama_file} (${restoredRows} baris) oleh ${req.user!.username}. Alasan: ${alasan || '-'}`,
+      });
+    });
+
+    res.json({ ok: true, restored_rows: restoredRows, nama_file: snap.nama_file });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 export default router;

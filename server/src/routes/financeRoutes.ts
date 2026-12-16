@@ -276,6 +276,55 @@ router.post('/tagihan/generate-spp', requireAuth, requirePermission('tagihan:wri
   }
 });
 
+// Batch Generate Monthly SPP for 1 Class, 1 Unit, or All Active Students (Paket B)
+router.post('/tagihan/generate-spp-massal', requireAuth, requirePermission('tagihan:write'), async (req: AuthedRequest, res) => {
+  try {
+    const { tahun_ajaran_id, unit_id, kelas_id, bulan_mulai, bulan_selesai } = req.body || {};
+    if (!tahun_ajaran_id) {
+      res.status(400).json({ error: 'Tahun ajaran wajib dipilih.' });
+      return;
+    }
+    const db = await getDb();
+    await assertYearEditable(db, tahun_ajaran_id);
+
+    const clauses = ["status = 'AKTIF'"];
+    const params: any[] = [];
+    const scopedUnit = resolveScopedUnit(req.user!, unit_id);
+    if (scopedUnit) {
+      clauses.push('unit_id = ?');
+      params.push(scopedUnit);
+    }
+    if (kelas_id && kelas_id !== 'ALL') {
+      clauses.push('kelas_id = ?');
+      params.push(kelas_id);
+    }
+
+    const students = await db.query<any>(`SELECT id, nama_lengkap FROM master_siswa WHERE ${clauses.join(' AND ')}`, params);
+    let totalBills = 0;
+    let affectedStudents = 0;
+    for (const s of students) {
+      const r = await generateMonthlySppBills(db, req.user!, {
+        tahun_ajaran_id,
+        siswa_id: s.id,
+        bulan_mulai,
+        bulan_selesai,
+      });
+      if (r.created_count > 0) {
+        totalBills += r.created_count;
+        affectedStudents++;
+      }
+    }
+
+    res.status(201).json({
+      students_scanned: students.length,
+      students_billed: affectedStudents,
+      created_count: totalBills,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.post('/tagihan/generate-paket', requireAuth, requirePermission('tagihan:write'), async (req: AuthedRequest, res) => {
   try {
     const db = await getDb();
@@ -700,7 +749,7 @@ router.get('/kwitansi/:id', requireAuth, requirePermission('kwitansi:view'), asy
   const db = await getDb();
   const kw = await db.get<any>(
     `SELECT kw.*, s.nis, s.nama_lengkap as siswa_nama, k.nama_kelas,
-            u.kode as unit_kode, u.nama as unit_nama, u.alamat as unit_alamat, u.telepon as unit_telepon,
+            u.kode as unit_kode, u.nama as unit_nama, u.alamat as unit_alamat, u.telepon as unit_telepon, u.logo_url as unit_logo_url,
             ta.nama as tahun_ajaran, op.nama_lengkap as petugas_nama
      FROM kwitansi kw
      JOIN master_siswa s ON s.id = kw.siswa_id
@@ -906,6 +955,33 @@ router.get('/whatsapp/logs', requireAuth, async (_req, res) => {
        ORDER BY wl.created_at DESC LIMIT 100`
     )
   );
+});
+
+// Lightweight Pending Approvals Notification Bell endpoint (Paket A)
+router.get('/notifications/pending', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const db = await getDb();
+    const unitId = resolveScopedUnit(req.user!);
+    const transfers = await db.query<any>(
+      `SELECT tr.id, tr.no_transaksi, tr.tanggal, tr.total_bayar, s.nama_lengkap as siswa_nama, u.kode as unit_kode
+       FROM transaksi tr JOIN master_siswa s ON s.id = tr.siswa_id JOIN master_unit u ON u.id = tr.unit_id
+       WHERE tr.status = 'PENDING_VERIFICATION' ${unitId ? 'AND tr.unit_id = ?' : ''} ORDER BY tr.created_at DESC LIMIT 10`,
+      unitId ? [unitId] : []
+    );
+    const expenses = await db.query<any>(
+      `SELECT p.id, p.no_pengajuan, p.tanggal, p.deskripsi, p.nominal, u.kode as unit_kode
+       FROM pengeluaran p JOIN master_unit u ON u.id = p.unit_id
+       WHERE p.status = 'PENDING_APPROVAL' ${unitId ? 'AND p.unit_id = ?' : ''} ORDER BY p.created_at DESC LIMIT 10`,
+      unitId ? [unitId] : []
+    );
+    res.json({
+      total_pending: transfers.length + expenses.length,
+      pending_transfers: transfers,
+      pending_expenses: expenses,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ============================================================================

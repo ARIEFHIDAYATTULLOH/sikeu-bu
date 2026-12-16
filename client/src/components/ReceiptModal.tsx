@@ -57,6 +57,11 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, onClose }) => {
             <div className="w-14 h-14 rounded-xl bg-white border border-emerald-200 p-1.5 flex items-center justify-center shrink-0">
               <img src="/logo-bu.png" alt="Logo Bustanul Ulum" className="w-full h-full object-contain" />
             </div>
+            {kw.unit_logo_url && (
+              <div className="w-12 h-12 rounded-xl bg-white border border-slate-200 p-1 flex items-center justify-center shrink-0">
+                <img src={kw.unit_logo_url} alt={`Logo ${kw.unit_kode}`} className="w-full h-full object-contain" />
+              </div>
+            )}
             <div>
               <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
                 {yayasan?.nama_yayasan || 'Yayasan Keluarga Muslim (Bustanul Ulum)'}
