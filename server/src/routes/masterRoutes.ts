@@ -325,7 +325,7 @@ router.put('/settings', requireAuth, requirePermission('settings:manage'), async
     await db.run(
       `UPDATE master_pengaturan
        SET nama_yayasan = ?, alamat = ?, telepon = ?, email = ?, logo_url = ?, identitas_dokumen = ?,
-           kop_kwitansi = ?, format_no_kwitansi = ?, diskon_pelunasan_persen = ?, pejabat_alternatif_id = ?,
+           kop_kwitansi = ?, format_no_kwitansi = ?, diskon_pelunasan_persen = ?, diskon_pelunasan_multi_tahun_persen = ?, pejabat_alternatif_id = ?,
            bank_accounts_json = ?, expense_categories_json = ?, hide_demo_login = ?, updated_at = ?
        WHERE id = ?`,
       [
@@ -338,6 +338,7 @@ router.put('/settings', requireAuth, requirePermission('settings:manage'), async
         b.kop_kwitansi ?? before.kop_kwitansi,
         b.format_no_kwitansi ?? before.format_no_kwitansi,
         Number(b.diskon_pelunasan_persen ?? before.diskon_pelunasan_persen),
+        Number(b.diskon_pelunasan_multi_tahun_persen ?? before.diskon_pelunasan_multi_tahun_persen ?? 10),
         b.pejabat_alternatif_id ?? before.pejabat_alternatif_id,
         JSON.stringify(b.bank_accounts ?? JSON.parse(before.bank_accounts_json || '[]')),
         JSON.stringify(b.expense_categories ?? JSON.parse(before.expense_categories_json || '[]')),

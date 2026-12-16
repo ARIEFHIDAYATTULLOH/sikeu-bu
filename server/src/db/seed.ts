@@ -255,15 +255,16 @@ export async function seedDatabaseIfEmpty(db: DbAdapter): Promise<void> {
 
     // 6. Master Jenis Pembayaran
     const jenisList = [
-      { id: 'JP-SPP', kode: 'SPP', nama: 'SPP Bulanan', sifat: 'BULANAN', eligible: 1 },
-      { id: 'JP-UB', kode: 'UANG_BANGUNAN', nama: 'Uang Bangunan', sifat: 'TAHUNAN', eligible: 1 },
-      { id: 'JP-UP', kode: 'UANG_PANGKAL', nama: 'Uang Pangkal', sifat: 'SEKALI', eligible: 0 },
+      { id: 'JP-SPP', kode: 'SPP', nama: 'SPP Bulanan', sifat: 'BULANAN', unit_id: null, is_wajib: 1, kategori_wajib: 'SEMUA', eligible: 1 },
+      { id: 'JP-UB', kode: 'UANG_BANGUNAN', nama: 'Uang Bangunan', sifat: 'TAHUNAN', unit_id: null, is_wajib: 1, kategori_wajib: 'KELAS_AWAL', eligible: 1 },
+      { id: 'JP-UP', kode: 'UANG_PANGKAL', nama: 'Uang Pangkal', sifat: 'SEKALI', unit_id: null, is_wajib: 1, kategori_wajib: 'KELAS_AWAL', eligible: 0 },
+      { id: 'JP-DU', kode: 'DAFTAR_ULANG', nama: 'Daftar Ulang (Kenaikan Kelas)', sifat: 'TAHUNAN', unit_id: null, is_wajib: 1, kategori_wajib: 'KELAS_LANJUT', eligible: 1 },
     ];
     for (const jp of jenisList) {
       await tx.run(
-        `INSERT INTO master_jenis_pembayaran (id, kode, nama, sifat, eligible_potongan_khusus, is_active)
-         VALUES (?, ?, ?, ?, ?, 1)`,
-        [jp.id, jp.kode, jp.nama, jp.sifat, jp.eligible]
+        `INSERT INTO master_jenis_pembayaran (id, kode, nama, sifat, unit_id, is_wajib, kategori_wajib, eligible_potongan_khusus, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [jp.id, jp.kode, jp.nama, jp.sifat, jp.unit_id, jp.is_wajib, jp.kategori_wajib, jp.eligible]
       );
     }
 
@@ -323,6 +324,12 @@ export async function seedDatabaseIfEmpty(db: DbAdapter): Promise<void> {
           `INSERT INTO tarif_pendidikan (id, tahun_ajaran_id, unit_id, jenjang_id, level_id, jenis_pembayaran_id, nominal, tanggal_efektif, is_active, created_by, updated_at)
            VALUES (?, 'TA-2026-2027', ?, ?, ?, 'JP-UP', ?, '2026-07-01', 1, 'USR-SUPERADMIN', ?)`,
           [uuidv4(), u.id, firstJenjang, lvlId, u.upBase, now]
+        );
+        const secondJenjang = jenjangMap.get(`${u.id}:${u.jenjang[1] || u.jenjang[0]}`)!;
+        await tx.run(
+          `INSERT INTO tarif_pendidikan (id, tahun_ajaran_id, unit_id, jenjang_id, level_id, jenis_pembayaran_id, nominal, tanggal_efektif, is_active, created_by, updated_at)
+           VALUES (?, 'TA-2026-2027', ?, ?, ?, 'JP-DU', ?, '2026-07-01', 1, 'USR-SUPERADMIN', ?)`,
+          [uuidv4(), u.id, secondJenjang, lvlId, Math.round((u.upBase * 1.15) / 25000) * 25000, now]
         );
       }
     }

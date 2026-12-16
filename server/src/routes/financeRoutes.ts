@@ -5,10 +5,15 @@ import { getDb } from '../db/adapter.js';
 import { AuthedRequest, requireAuth, requirePermission, resolveScopedUnit } from '../middleware/auth.js';
 import { assertYearEditable, writeAuditLog } from '../services/authService.js';
 import {
+  cancelInstallmentPackage,
   createPaymentTransaction,
   createSavingsMutation,
   decideExpense,
+  deleteBill,
+  editBill,
+  editPaymentTransaction,
   generateAnnualInstallmentPackage,
+  generateMandatoryBillsForStudent,
   generateMonthlySppBills,
   getStudentSavingsBalance,
   prepareWhatsAppForSavings,
@@ -23,26 +28,119 @@ const router = Router();
 // ============================================================================
 // MASTER JENIS PEMBAYARAN, TARIF & RIWAYAT TARIF (PRD §14)
 // ============================================================================
-router.get('/jenis-pembayaran', requireAuth, async (_req, res) => {
+router.get('/jenis-pembayaran', requireAuth, async (req: AuthedRequest, res) => {
   const db = await getDb();
-  res.json(await db.query(`SELECT * FROM master_jenis_pembayaran ORDER BY kode`));
+  const unitId = (req.query.unit_id as string) || '';
+  const includeInactive = req.query.include_inactive === '1';
+  const clauses: string[] = [];
+  const params: any[] = [];
+  if (!includeInactive) {
+    clauses.push('jp.is_active = 1');
+  }
+  if (unitId && unitId !== 'ALL') {
+    clauses.push('(jp.unit_id IS NULL OR jp.unit_id = ?)');
+    params.push(unitId);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = await db.query<any>(
+    `SELECT jp.*, u.kode as unit_kode, u.nama as unit_nama
+     FROM master_jenis_pembayaran jp
+     LEFT JOIN master_unit u ON u.id = jp.unit_id
+     ${where}
+     ORDER BY jp.is_wajib DESC, jp.kode ASC`,
+    params
+  );
+  res.json(rows);
 });
 
-router.post('/jenis-pembayaran', requireAuth, requirePermission('tarif:write'), async (req: AuthedRequest, res) => {
+router.post('/jenis-pembayaran', requireAuth, requirePermission('tarif:write', 'tagihan:write'), async (req: AuthedRequest, res) => {
   try {
-    const { kode, nama, sifat, eligible_potongan_khusus } = req.body || {};
+    const { kode, nama, sifat, unit_id, eligible_potongan_khusus, is_wajib, kategori_wajib } = req.body || {};
     if (!kode || !nama) {
       res.status(400).json({ error: 'Kode dan nama jenis pembayaran wajib diisi.' });
       return;
     }
     const db = await getDb();
-    const id = `JP-${String(kode).toUpperCase().replace(/[^A-Z0-9_]/g, '')}`;
+    const cleanKode = String(kode).toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    const id = `JP-${cleanKode}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+    const existingKode = await db.get<any>(`SELECT id FROM master_jenis_pembayaran WHERE kode = ?`, [cleanKode]);
+    if (existingKode) {
+      res.status(400).json({ error: `Kode jenis pembayaran "${cleanKode}" sudah digunakan.` });
+      return;
+    }
     await db.run(
-      `INSERT INTO master_jenis_pembayaran (id, kode, nama, sifat, eligible_potongan_khusus, is_active) VALUES (?, ?, ?, ?, ?, 1)`,
-      [id, String(kode).toUpperCase(), nama, sifat || 'SEKALI', eligible_potongan_khusus ? 1 : 0]
+      `INSERT INTO master_jenis_pembayaran (id, kode, nama, sifat, unit_id, is_wajib, kategori_wajib, eligible_potongan_khusus, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      [
+        id,
+        cleanKode,
+        String(nama).trim(),
+        sifat || 'SEKALI',
+        unit_id && unit_id !== 'ALL' ? unit_id : null,
+        is_wajib ? 1 : 0,
+        kategori_wajib || 'OPSIONAL',
+        eligible_potongan_khusus !== false ? 1 : 0,
+      ]
     );
     await writeAuditLog(db, { user: req.user, aksi: 'CREATE_JENIS_PEMBAYARAN', modul: 'TARIF', record_id: id, data_sesudah: req.body });
-    res.status(201).json({ id });
+    res.status(201).json({ id, kode: cleanKode });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.put('/jenis-pembayaran/:id', requireAuth, requirePermission('tarif:write', 'tagihan:write'), async (req: AuthedRequest, res) => {
+  try {
+    const db = await getDb();
+    const before = await db.get<any>(`SELECT * FROM master_jenis_pembayaran WHERE id = ?`, [req.params.id]);
+    if (!before) {
+      res.status(404).json({ error: 'Jenis pembayaran tidak ditemukan.' });
+      return;
+    }
+    const b = req.body || {};
+    const newUnitId = b.unit_id === undefined ? before.unit_id : (b.unit_id && b.unit_id !== 'ALL' ? b.unit_id : null);
+    await db.run(
+      `UPDATE master_jenis_pembayaran
+       SET nama = ?, sifat = ?, unit_id = ?, is_wajib = ?, kategori_wajib = ?, eligible_potongan_khusus = ?, is_active = ?
+       WHERE id = ?`,
+      [
+        b.nama !== undefined ? String(b.nama).trim() : before.nama,
+        b.sifat ?? before.sifat,
+        newUnitId,
+        b.is_wajib !== undefined ? (b.is_wajib ? 1 : 0) : before.is_wajib,
+        b.kategori_wajib ?? before.kategori_wajib ?? 'OPSIONAL',
+        b.eligible_potongan_khusus !== undefined ? (b.eligible_potongan_khusus ? 1 : 0) : before.eligible_potongan_khusus,
+        b.is_active !== undefined ? (b.is_active ? 1 : 0) : before.is_active,
+        before.id,
+      ]
+    );
+    const after = await db.get<any>(`SELECT * FROM master_jenis_pembayaran WHERE id = ?`, [before.id]);
+    await writeAuditLog(db, { user: req.user, aksi: 'UPDATE_JENIS_PEMBAYARAN', modul: 'TARIF', record_id: before.id, data_sebelum: before, data_sesudah: after });
+    res.json(after);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/jenis-pembayaran/:id', requireAuth, requirePermission('tarif:write', 'tagihan:write'), async (req: AuthedRequest, res) => {
+  try {
+    const id = String(req.params.id);
+    if (['JP-SPP', 'JP-UP', 'JP-UB', 'JP-DU'].includes(id)) {
+      res.status(400).json({ error: 'Jenis pembayaran wajib inti (SPP, Uang Pangkal, Uang Bangunan, Daftar Ulang) tidak dapat dihapus.' });
+      return;
+    }
+    const db = await getDb();
+    const usedBill = await db.get<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM tagihan WHERE jenis_pembayaran_id = ?`, [id]);
+    const usedTarif = await db.get<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM tarif_pendidikan WHERE jenis_pembayaran_id = ?`, [id]);
+    if ((Number(usedBill?.cnt || 0) + Number(usedTarif?.cnt || 0)) > 0) {
+      await db.run(`UPDATE master_jenis_pembayaran SET is_active = 0 WHERE id = ?`, [id]);
+      await writeAuditLog(db, { user: req.user, aksi: 'DEACTIVATE_JENIS_PEMBAYARAN', modul: 'TARIF', record_id: id, keterangan: 'Dinonaktifkan karena sudah digunakan di tarif/tagihan' });
+      res.json({ deactivated: true });
+      return;
+    }
+    await db.run(`DELETE FROM master_jenis_pembayaran WHERE id = ?`, [id]);
+    await writeAuditLog(db, { user: req.user, aksi: 'DELETE_JENIS_PEMBAYARAN', modul: 'TARIF', record_id: id });
+    res.json({ deleted: true });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
@@ -328,11 +426,202 @@ router.post('/tagihan/generate-spp-massal', requireAuth, requirePermission('tagi
   }
 });
 
-router.post('/tagihan/generate-paket', requireAuth, requirePermission('tagihan:write'), async (req: AuthedRequest, res) => {
+router.post('/tagihan/generate-paket', requireAuth, requirePermission('tagihan:write', 'tagihan:edit'), async (req: AuthedRequest, res) => {
   try {
     const db = await getDb();
     const result = await generateAnnualInstallmentPackage(db, req.user!, req.body);
     res.status(201).json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Generate mandatory bills per grade rule:
+// Kelas A, 1, 7 -> SPP (12 bln) + Uang Pangkal + Uang Bangunan
+// Kelas B, 2-6, 8-9 -> SPP (12 bln) + Daftar Ulang (Kenaikan Kelas)
+router.post('/tagihan/generate-wajib', requireAuth, requirePermission('tagihan:write'), async (req: AuthedRequest, res) => {
+  try {
+    const { tahun_ajaran_id, siswa_id, unit_id, kelas_id, bulan_mulai, bulan_selesai } = req.body || {};
+    if (!tahun_ajaran_id) {
+      res.status(400).json({ error: 'Tahun ajaran wajib dipilih.' });
+      return;
+    }
+    const db = await getDb();
+    await assertYearEditable(db, tahun_ajaran_id);
+
+    if (siswa_id) {
+      const r = await generateMandatoryBillsForStudent(db, req.user!, {
+        tahun_ajaran_id,
+        siswa_id,
+        bulan_mulai,
+        bulan_selesai,
+      });
+      res.status(201).json({ students_scanned: 1, students_billed: r.created_count > 0 ? 1 : 0, ...r });
+      return;
+    }
+
+    const clauses = ["status = 'AKTIF'"];
+    const params: any[] = [];
+    const scopedUnit = resolveScopedUnit(req.user!, unit_id);
+    if (scopedUnit) {
+      clauses.push('unit_id = ?');
+      params.push(scopedUnit);
+    }
+    if (kelas_id && kelas_id !== 'ALL') {
+      clauses.push('kelas_id = ?');
+      params.push(kelas_id);
+    }
+    const students = await db.query<any>(`SELECT id, nama_lengkap FROM master_siswa WHERE ${clauses.join(' AND ')}`, params);
+    let totalBills = 0;
+    let affectedStudents = 0;
+    for (const s of students) {
+      const r = await generateMandatoryBillsForStudent(db, req.user!, {
+        tahun_ajaran_id,
+        siswa_id: s.id,
+        bulan_mulai,
+        bulan_selesai,
+      });
+      if (r.created_count > 0) {
+        totalBills += r.created_count;
+        affectedStudents++;
+      }
+    }
+    res.status(201).json({
+      students_scanned: students.length,
+      students_billed: affectedStudents,
+      created_count: totalBills,
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Assign custom/optional bill (e.g., Kelas Khusus, Study Tour) to selected students
+router.post('/tagihan/assign-batch', requireAuth, requirePermission('tagihan:write'), async (req: AuthedRequest, res) => {
+  try {
+    const b = req.body || {};
+    const siswaIds: string[] = Array.isArray(b.siswa_ids) ? b.siswa_ids : [];
+    if (!b.tahun_ajaran_id || !b.jenis_pembayaran_id || !b.periode_label || !b.nominal_awal || siswaIds.length === 0) {
+      res.status(400).json({ error: 'Tahun ajaran, jenis pembayaran, label, nominal, dan minimal 1 siswa wajib dipilih.' });
+      return;
+    }
+    const db = await getDb();
+    await assertYearEditable(db, b.tahun_ajaran_id);
+    const jp = await db.get<any>(`SELECT * FROM master_jenis_pembayaran WHERE id = ?`, [b.jenis_pembayaran_id]);
+    if (!jp) {
+      res.status(404).json({ error: 'Jenis pembayaran tidak ditemukan.' });
+      return;
+    }
+    const nomAwal = Number(b.nominal_awal);
+    const nomPot = jp.kode === 'UANG_PANGKAL' ? 0 : Number(b.nominal_potongan || 0);
+    const nomNet = Math.max(0, nomAwal - nomPot);
+    const dueDate = b.jatuh_tempo || new Date().toISOString().slice(0, 10);
+    const now = new Date().toISOString();
+    let created = 0;
+
+    await db.transaction(async (tx) => {
+      for (const sid of siswaIds) {
+        const siswa = await tx.get<any>(`SELECT * FROM master_siswa WHERE id = ?`, [sid]);
+        if (!siswa) continue;
+        const id = uuidv4();
+        await tx.run(
+          `INSERT INTO tagihan (id, tahun_ajaran_id, siswa_id, unit_id, kelas_id, jenis_pembayaran_id, skema, periode_bulan, periode_label, jatuh_tempo, nominal_awal, nominal_potongan, nominal_tagihan, nominal_terbayar, sisa_tagihan, status, is_piutang_lama, catatan, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'BELUM_LUNAS', 0, ?, ?)`,
+          [
+            id,
+            b.tahun_ajaran_id,
+            siswa.id,
+            siswa.unit_id,
+            siswa.kelas_id,
+            b.jenis_pembayaran_id,
+            jp.sifat || 'SEKALI',
+            dueDate.slice(0, 7),
+            String(b.periode_label).trim(),
+            dueDate,
+            nomAwal,
+            nomPot,
+            nomNet,
+            nomNet,
+            b.catatan || `Pembebanan ${jp.nama}`,
+            now,
+          ]
+        );
+        created++;
+      }
+      await writeAuditLog(tx, {
+        user: req.user,
+        aksi: 'ASSIGN_TAGIHAN_TAMBAHAN',
+        modul: 'TAGIHAN',
+        record_id: b.jenis_pembayaran_id,
+        data_sesudah: { jenis: jp.nama, periode_label: b.periode_label, nominal: nomNet, siswa_count: created },
+        keterangan: `Pembebanan "${b.periode_label}" (${jp.nama}) Rp${nomNet.toLocaleString('id-ID')} kepada ${created} siswa terpilih`,
+      });
+    });
+
+    res.status(201).json({ created_count: created });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.put('/tagihan/:id', requireAuth, requirePermission('tagihan:edit', 'tagihan:write'), async (req: AuthedRequest, res) => {
+  try {
+    const db = await getDb();
+    const updated = await editBill(db, req.user!, String(req.params.id), req.body || {});
+    res.json(updated);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.delete('/tagihan/:id', requireAuth, requirePermission('tagihan:edit', 'tagihan:write'), async (req: AuthedRequest, res) => {
+  try {
+    const db = await getDb();
+    const result = await deleteBill(db, req.user!, String(req.params.id), req.body?.alasan || (req.query.alasan as string));
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.get('/paket-cicilan', requireAuth, async (req: AuthedRequest, res) => {
+  const db = await getDb();
+  const { tahun_ajaran_id, siswa_id } = req.query as Record<string, string>;
+  const unitId = resolveScopedUnit(req.user!, req.query.unit_id as string);
+  const clauses: string[] = [];
+  const params: any[] = [];
+  if (tahun_ajaran_id && tahun_ajaran_id !== 'ALL') {
+    clauses.push('jc.tahun_ajaran_id = ?');
+    params.push(tahun_ajaran_id);
+  }
+  if (siswa_id) {
+    clauses.push('jc.siswa_id = ?');
+    params.push(siswa_id);
+  }
+  if (unitId) {
+    clauses.push('s.unit_id = ?');
+    params.push(unitId);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = await db.query<any>(
+    `SELECT jc.*, s.nis, s.nama_lengkap as siswa_nama, u.kode as unit_kode, u.nama as unit_nama, k.nama_kelas, ta.nama as tahun_ajaran
+     FROM jadwal_cicilan jc
+     JOIN master_siswa s ON s.id = jc.siswa_id
+     JOIN master_unit u ON u.id = s.unit_id
+     LEFT JOIN data_kelas k ON k.id = s.kelas_id
+     JOIN master_tahun_ajaran ta ON ta.id = jc.tahun_ajaran_id
+     ${where}
+     ORDER BY jc.created_at DESC, jc.termin_ke ASC`,
+    params
+  );
+  res.json(rows);
+});
+
+router.delete('/paket-cicilan/:paketId', requireAuth, requirePermission('tagihan:edit', 'tagihan:write'), async (req: AuthedRequest, res) => {
+  try {
+    const db = await getDb();
+    const result = await cancelInstallmentPackage(db, req.user!, String(req.params.paketId));
+    res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
@@ -446,6 +735,52 @@ router.post('/transaksi', requireAuth, requirePermission('transaksi:create'), as
     const baseUrl = process.env.PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
     const result = await createPaymentTransaction(db, req.user!, { ...req.body, base_url: baseUrl });
     res.status(201).json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.get('/transaksi/:id', requireAuth, async (req: AuthedRequest, res) => {
+  const db = await getDb();
+  const trx = await db.get<any>(
+    `SELECT tr.*, s.nis, s.nama_lengkap as siswa_nama, u.kode as unit_kode, u.nama as unit_nama, k.nama_kelas
+     FROM transaksi tr
+     JOIN master_siswa s ON s.id = tr.siswa_id
+     JOIN master_unit u ON u.id = tr.unit_id
+     LEFT JOIN data_kelas k ON k.id = tr.kelas_id
+     WHERE tr.id = ?`,
+    [req.params.id]
+  );
+  if (!trx) {
+    res.status(404).json({ error: 'Transaksi tidak ditemukan.' });
+    return;
+  }
+  const methods = await db.query<any>(`SELECT * FROM transaksi_metode WHERE transaksi_id = ?`, [trx.id]);
+  const allocations = await db.query<any>(
+    `SELECT a.*, t.periode_label, t.nominal_tagihan, t.nominal_terbayar, t.sisa_tagihan, jp.nama as jenis_nama
+     FROM alokasi_pembayaran a
+     JOIN tagihan t ON t.id = a.tagihan_id
+     JOIN master_jenis_pembayaran jp ON jp.id = t.jenis_pembayaran_id
+     WHERE a.transaksi_id = ?`,
+    [trx.id]
+  );
+  const allStudentBills = await db.query<any>(
+    `SELECT t.*, jp.kode as jenis_kode, jp.nama as jenis_nama
+     FROM tagihan t
+     JOIN master_jenis_pembayaran jp ON jp.id = t.jenis_pembayaran_id
+     WHERE t.siswa_id = ? AND t.status != 'DIBATALKAN'
+     ORDER BY t.jatuh_tempo ASC, t.created_at ASC`,
+    [trx.siswa_id]
+  );
+  const saldoTabungan = await getStudentSavingsBalance(db, trx.siswa_id);
+  res.json({ transaksi: trx, metode_list: methods, allocations, student_bills: allStudentBills, saldo_tabungan: saldoTabungan });
+});
+
+router.put('/transaksi/:id', requireAuth, requirePermission('transaksi:edit'), async (req: AuthedRequest, res) => {
+  try {
+    const db = await getDb();
+    const result = await editPaymentTransaction(db, req.user!, String(req.params.id), req.body || {});
+    res.json(result);
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }

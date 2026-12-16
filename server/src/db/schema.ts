@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS master_pengaturan (
   kop_kwitansi TEXT,
   format_no_kwitansi TEXT NOT NULL DEFAULT 'KW/{UNIT}/{TAHUN}/{BULAN}/{URUTAN}',
   diskon_pelunasan_persen DOUBLE PRECISION NOT NULL DEFAULT 5,
+  diskon_pelunasan_multi_tahun_persen DOUBLE PRECISION NOT NULL DEFAULT 10,
   pejabat_alternatif_id TEXT,
   bank_accounts_json TEXT NOT NULL DEFAULT '[]',
   expense_categories_json TEXT NOT NULL DEFAULT '[]',
@@ -218,6 +219,9 @@ CREATE TABLE IF NOT EXISTS master_jenis_pembayaran (
   kode TEXT NOT NULL UNIQUE,
   nama TEXT NOT NULL,
   sifat TEXT NOT NULL DEFAULT 'BULANAN',
+  unit_id TEXT REFERENCES master_unit(id),
+  is_wajib INTEGER NOT NULL DEFAULT 0,
+  kategori_wajib TEXT NOT NULL DEFAULT 'OPSIONAL',
   eligible_potongan_khusus INTEGER NOT NULL DEFAULT 1,
   is_active INTEGER NOT NULL DEFAULT 1
 );
@@ -285,6 +289,7 @@ CREATE TABLE IF NOT EXISTS tagihan (
   sisa_tagihan DOUBLE PRECISION NOT NULL,
   status TEXT NOT NULL DEFAULT 'BELUM_LUNAS',
   is_piutang_lama INTEGER NOT NULL DEFAULT 0,
+  paket_id TEXT,
   catatan TEXT,
   created_at TEXT NOT NULL
 );
@@ -301,6 +306,10 @@ CREATE TABLE IF NOT EXISTS jadwal_cicilan (
   terbayar DOUBLE PRECISION NOT NULL DEFAULT 0,
   sisa DOUBLE PRECISION NOT NULL,
   status TEXT NOT NULL DEFAULT 'BELUM_LUNAS',
+  tagihan_ids_json TEXT,
+  diskon_pelunasan DOUBLE PRECISION NOT NULL DEFAULT 0,
+  jumlah_tahun INTEGER NOT NULL DEFAULT 1,
+  catatan TEXT,
   created_at TEXT NOT NULL
 );
 
@@ -469,7 +478,16 @@ export async function initializeSchema(db: DbAdapter): Promise<void> {
   // Safe additive migrations for existing cloud databases (e.g., Neon PostgreSQL)
   const alterStatements = [
     `ALTER TABLE master_pengaturan ADD COLUMN hide_demo_login INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE master_pengaturan ADD COLUMN diskon_pelunasan_multi_tahun_persen DOUBLE PRECISION NOT NULL DEFAULT 10`,
     `ALTER TABLE transaksi ADD COLUMN planned_allocations_json TEXT`,
+    `ALTER TABLE master_jenis_pembayaran ADD COLUMN unit_id TEXT`,
+    `ALTER TABLE master_jenis_pembayaran ADD COLUMN is_wajib INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE master_jenis_pembayaran ADD COLUMN kategori_wajib TEXT NOT NULL DEFAULT 'OPSIONAL'`,
+    `ALTER TABLE tagihan ADD COLUMN paket_id TEXT`,
+    `ALTER TABLE jadwal_cicilan ADD COLUMN tagihan_ids_json TEXT`,
+    `ALTER TABLE jadwal_cicilan ADD COLUMN diskon_pelunasan DOUBLE PRECISION NOT NULL DEFAULT 0`,
+    `ALTER TABLE jadwal_cicilan ADD COLUMN jumlah_tahun INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE jadwal_cicilan ADD COLUMN catatan TEXT`,
   ];
   for (const stmt of alterStatements) {
     try {
@@ -477,5 +495,57 @@ export async function initializeSchema(db: DbAdapter): Promise<void> {
     } catch {
       // Column already exists
     }
+  }
+
+  // Ensure core mandatory payment types & Daftar Ulang exist on already-seeded databases
+  try {
+    const hasTypes = await db.get<{ cnt: number }>(`SELECT COUNT(*) as cnt FROM master_jenis_pembayaran`);
+    if (hasTypes && Number(hasTypes.cnt) > 0) {
+      await db.run(`UPDATE master_jenis_pembayaran SET is_wajib = 1, kategori_wajib = 'SEMUA' WHERE id = 'JP-SPP' OR kode = 'SPP'`);
+      await db.run(`UPDATE master_jenis_pembayaran SET is_wajib = 1, kategori_wajib = 'KELAS_AWAL' WHERE id IN ('JP-UP', 'JP-UB') OR kode IN ('UANG_PANGKAL', 'UANG_BANGUNAN')`);
+      const hasDu = await db.get<any>(`SELECT id FROM master_jenis_pembayaran WHERE id = 'JP-DU' OR kode = 'DAFTAR_ULANG'`);
+      if (!hasDu) {
+        await db.run(
+          `INSERT INTO master_jenis_pembayaran (id, kode, nama, sifat, unit_id, is_wajib, kategori_wajib, eligible_potongan_khusus, is_active)
+           VALUES ('JP-DU', 'DAFTAR_ULANG', 'Daftar Ulang (Kenaikan Kelas)', 'TAHUNAN', NULL, 1, 'KELAS_LANJUT', 1, 1)`
+        );
+      } else {
+        await db.run(`UPDATE master_jenis_pembayaran SET is_wajib = 1, kategori_wajib = 'KELAS_LANJUT' WHERE id = 'JP-DU' OR kode = 'DAFTAR_ULANG'`);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // Ensure existing roles in cloud DB receive edit permissions automatically
+  try {
+    const roleUpdates: Record<string, string[]> = {
+      SUPER_ADMIN: ['transaksi:edit', 'tagihan:edit'],
+      ADMIN_KEUANGAN: ['transaksi:edit', 'tagihan:edit'],
+      KEPALA_BAGIAN_KEUANGAN: ['transaksi:edit', 'tagihan:edit'],
+      PETUGAS_KEUANGAN: ['transaksi:edit', 'tagihan:edit'],
+    };
+    for (const [code, permsToAdd] of Object.entries(roleUpdates)) {
+      const row = await db.get<{ permissions_json: string }>(`SELECT permissions_json FROM master_roles WHERE code = ?`, [code]);
+      if (!row) continue;
+      let perms: string[] = [];
+      try {
+        perms = JSON.parse(row.permissions_json || '[]');
+      } catch {
+        perms = [];
+      }
+      let changed = false;
+      for (const p of permsToAdd) {
+        if (!perms.includes(p)) {
+          perms.push(p);
+          changed = true;
+        }
+      }
+      if (changed) {
+        await db.run(`UPDATE master_roles SET permissions_json = ? WHERE code = ?`, [JSON.stringify(perms), code]);
+      }
+    }
+  } catch {
+    // Non-fatal
   }
 }

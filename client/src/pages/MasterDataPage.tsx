@@ -400,8 +400,14 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
                 <input value={settings.format_no_kwitansi || ''} onChange={(e) => setSettings({ ...settings, format_no_kwitansi: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" />
               </div>
               <div>
-                <label className="font-semibold text-slate-700 block mb-1">Diskon Pelunasan Tahunan (%)</label>
-                <input type="number" value={settings.diskon_pelunasan_persen ?? 5} onChange={(e) => setSettings({ ...settings, diskon_pelunasan_persen: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" />
+                <label className="font-semibold text-slate-700 block mb-1">Diskon Pelunasan Lunas 1 Tahun (%)</label>
+                <input type="number" min={0} max={100} step="0.5" value={settings.diskon_pelunasan_persen ?? 5} onChange={(e) => setSettings({ ...settings, diskon_pelunasan_persen: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" />
+                <p className="text-[10px] text-slate-400 mt-0.5">Berlaku untuk SPP, Uang Bangunan &amp; Daftar Ulang (tidak termasuk Uang Pangkal).</p>
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700 block mb-1">Diskon Pelunasan Lunas &gt; 1 Tahun (%)</label>
+                <input type="number" min={0} max={100} step="0.5" value={settings.diskon_pelunasan_multi_tahun_persen ?? 10} onChange={(e) => setSettings({ ...settings, diskon_pelunasan_multi_tahun_persen: Number(e.target.value) })} className="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono" />
+                <p className="text-[10px] text-slate-400 mt-0.5">Berlaku jika orang tua melunasi 2 tahun atau lebih sekaligus.</p>
               </div>
               <div>
                 <label className="font-semibold text-slate-700 block mb-1">Pejabat Alternatif Persetujuan (PRD §22.4)</label>

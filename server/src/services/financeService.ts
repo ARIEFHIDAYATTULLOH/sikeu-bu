@@ -231,12 +231,256 @@ export async function generateMonthlySppBills(
   return { created_count: created.length, bills: created };
 }
 
+export function getStudentGradeCategory(jenjangNama?: string | null): 'KELAS_AWAL' | 'KELAS_LANJUT' {
+  const raw = String(jenjangNama || '').trim().toUpperCase().replace(/^KELAS\s+|^TK\s+/i, '');
+  if (raw === 'A' || raw === '1' || raw === '7' || raw === 'I' || raw === 'VII' || raw.startsWith('A')) {
+    return 'KELAS_AWAL';
+  }
+  return 'KELAS_LANJUT';
+}
+
+async function resolveTariffNominal(
+  db: DbClient,
+  tahunAjaranId: string,
+  siswa: any,
+  jenisPembayaranId: string,
+  fallback: number
+): Promise<number> {
+  const parent = await db.get<any>(
+    `SELECT ot.level_id FROM master_relasi_orang_tua r
+     JOIN master_orang_tua ot ON ot.id = r.orang_tua_id
+     WHERE r.siswa_id = ? ORDER BY r.is_primary DESC LIMIT 1`,
+    [siswa.id]
+  );
+  if (parent?.level_id) {
+    const exact = await db.get<any>(
+      `SELECT nominal FROM tarif_pendidikan
+       WHERE tahun_ajaran_id = ? AND unit_id = ? AND jenjang_id = ? AND level_id = ? AND jenis_pembayaran_id = ? AND is_active = 1
+       ORDER BY tanggal_efektif DESC LIMIT 1`,
+      [tahunAjaranId, siswa.unit_id, siswa.jenjang_id, parent.level_id, jenisPembayaranId]
+    );
+    if (exact && Number(exact.nominal) > 0) return Number(exact.nominal);
+
+    const byLevel = await db.get<any>(
+      `SELECT nominal FROM tarif_pendidikan
+       WHERE tahun_ajaran_id = ? AND unit_id = ? AND level_id = ? AND jenis_pembayaran_id = ? AND is_active = 1
+       ORDER BY tanggal_efektif DESC LIMIT 1`,
+      [tahunAjaranId, siswa.unit_id, parent.level_id, jenisPembayaranId]
+    );
+    if (byLevel && Number(byLevel.nominal) > 0) return Number(byLevel.nominal);
+  }
+  const byUnit = await db.get<any>(
+    `SELECT nominal FROM tarif_pendidikan
+     WHERE tahun_ajaran_id = ? AND unit_id = ? AND jenis_pembayaran_id = ? AND is_active = 1
+     ORDER BY tanggal_efektif DESC LIMIT 1`,
+    [tahunAjaranId, siswa.unit_id, jenisPembayaranId]
+  );
+  if (byUnit && Number(byUnit.nominal) > 0) return Number(byUnit.nominal);
+  return fallback;
+}
+
 /**
- * PRD §17: Annual & Installment Package (1–6 termin)
- * Combines prorated SPP + Uang Bangunan + Uang Pangkal.
- * Special discount applies ONLY to SPP & Uang Bangunan (NOT Uang Pangkal).
- * Optional Diskon Pelunasan applies if 1-time full payment (SPP 12m + UB + UP).
- * Rounding remainder is placed on the FINAL installment!
+ * Generates mandatory annual bills according to Bustanul Ulum grade rules:
+ * - Kelas A, 1, 7 (KELAS_AWAL): SPP (12 bln) + Uang Pangkal + Uang Bangunan
+ * - Kelas B, 2-6, 8-9 (KELAS_LANJUT): SPP (12 bln) + Daftar Ulang (Kenaikan Kelas)
+ * Never creates duplicates for already existing bills.
+ */
+export async function generateMandatoryBillsForStudent(
+  db: DbAdapter,
+  user: AuthUser,
+  params: {
+    tahun_ajaran_id: string;
+    siswa_id: string;
+    bulan_mulai?: string;
+    bulan_selesai?: string;
+    override_spp?: number;
+    override_uang_pangkal?: number;
+    override_uang_bangunan?: number;
+    override_daftar_ulang?: number;
+  }
+) {
+  await assertYearEditable(db, params.tahun_ajaran_id);
+  const ta = await db.get<any>(`SELECT * FROM master_tahun_ajaran WHERE id = ?`, [params.tahun_ajaran_id]);
+  if (!ta) throw new Error('Tahun ajaran tidak ditemukan.');
+
+  const siswa = await db.get<any>(
+    `SELECT s.*, j.nama as jenjang_nama
+     FROM master_siswa s
+     LEFT JOIN master_jenjang j ON j.id = s.jenjang_id
+     WHERE s.id = ?`,
+    [params.siswa_id]
+  );
+  if (!siswa) throw new Error('Siswa tidak ditemukan.');
+
+  const kategori = getStudentGradeCategory(siswa.jenjang_nama);
+  const sppRes = await generateMonthlySppBills(db, user, {
+    tahun_ajaran_id: params.tahun_ajaran_id,
+    siswa_id: params.siswa_id,
+    bulan_mulai: params.bulan_mulai,
+    bulan_selesai: params.bulan_selesai,
+    nominal_spp: params.override_spp,
+  });
+
+  const disc = await getActiveDiscountForStudent(db, siswa.id, params.tahun_ajaran_id);
+  const now = new Date().toISOString();
+  const dueDate = `${ta.tanggal_mulai.slice(0, 7)}-10`;
+  const createdOther: any[] = [];
+
+  await db.transaction(async (tx) => {
+    const createAnnualIfMissing = async (
+      jpId: string,
+      label: string,
+      nominal: number,
+      eligibleSpecialDiscount: boolean
+    ) => {
+      if (nominal <= 0) return;
+      const existing = await tx.get(
+        `SELECT id FROM tagihan WHERE tahun_ajaran_id = ? AND siswa_id = ? AND jenis_pembayaran_id = ? AND status != 'DIBATALKAN'`,
+        [params.tahun_ajaran_id, siswa.id, jpId]
+      );
+      if (existing) return;
+
+      const pot =
+        eligibleSpecialDiscount && disc && Number(disc.berlaku_bangunan) === 1
+          ? calcDiscountAmount(nominal, disc)
+          : 0;
+      const net = Math.max(0, nominal - pot);
+      const id = uuidv4();
+      await tx.run(
+        `INSERT INTO tagihan (id, tahun_ajaran_id, siswa_id, unit_id, kelas_id, jenis_pembayaran_id, skema, periode_bulan, periode_label, jatuh_tempo, nominal_awal, nominal_potongan, nominal_tagihan, nominal_terbayar, sisa_tagihan, status, is_piutang_lama, catatan, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'TAHUNAN', ?, ?, ?, ?, ?, ?, 0, ?, 'BELUM_LUNAS', 0, ?, ?)`,
+        [
+          id,
+          params.tahun_ajaran_id,
+          siswa.id,
+          siswa.unit_id,
+          siswa.kelas_id,
+          jpId,
+          ta.tanggal_mulai.slice(0, 7),
+          label,
+          dueDate,
+          nominal,
+          pot,
+          net,
+          net,
+          pot > 0 && disc ? `Potongan ${disc.kategori}` : `Tagihan wajib ${kategori === 'KELAS_AWAL' ? 'Kelas Awal (A/1/7)' : 'Kenaikan Kelas (B/2-6/8-9)'}`,
+          now,
+        ]
+      );
+      createdOther.push({ id, jenis_pembayaran_id: jpId, periode_label: label, nominal_tagihan: net });
+    };
+
+    if (kategori === 'KELAS_AWAL') {
+      const upNominal =
+        params.override_uang_pangkal ?? (await resolveTariffNominal(tx, params.tahun_ajaran_id, siswa, 'JP-UP', 500000));
+      const ubNominal =
+        params.override_uang_bangunan ?? (await resolveTariffNominal(tx, params.tahun_ajaran_id, siswa, 'JP-UB', 2000000));
+      await createAnnualIfMissing('JP-UP', `Uang Pangkal TA ${ta.nama}`, upNominal, false);
+      await createAnnualIfMissing('JP-UB', `Uang Bangunan TA ${ta.nama}`, ubNominal, true);
+    } else {
+      const duNominal =
+        params.override_daftar_ulang ?? (await resolveTariffNominal(tx, params.tahun_ajaran_id, siswa, 'JP-DU', 600000));
+      await createAnnualIfMissing('JP-DU', `Daftar Ulang (Kenaikan Kelas) TA ${ta.nama}`, duNominal, true);
+    }
+
+    if (createdOther.length > 0) {
+      await writeAuditLog(tx, {
+        user,
+        aksi: 'GENERATE_TAGIHAN_WAJIB',
+        modul: 'TAGIHAN',
+        record_id: siswa.id,
+        data_sesudah: { kategori, created_spp: sppRes.created_count, created_other: createdOther },
+        keterangan: `Generate tagihan wajib (${kategori}) untuk ${siswa.nama_lengkap}`,
+      });
+    }
+  });
+
+  return {
+    kategori_kelas: kategori,
+    jenjang_nama: siswa.jenjang_nama || '-',
+    created_count: sppRes.created_count + createdOther.length,
+    bills: [...sppRes.bills, ...createdOther],
+  };
+}
+
+/**
+ * Synchronizes jadwal_cicilan paid/remaining/status based on the real underlying component tagihan rows
+ * linked by paket_id, ensuring 100% consistency whether paid via Termin mode, per-bill mode, edited, or reversed.
+ */
+export async function syncInstallmentSchedulesForStudent(
+  tx: DbClient,
+  siswaId: string,
+  tahunAjaranId?: string
+) {
+  const packages = await tx.query<{ paket_id: string }>(
+    `SELECT DISTINCT paket_id FROM jadwal_cicilan WHERE siswa_id = ? ${tahunAjaranId ? 'AND tahun_ajaran_id = ?' : ''}`,
+    tahunAjaranId ? [siswaId, tahunAjaranId] : [siswaId]
+  );
+
+  for (const pkg of packages) {
+    const rows = await tx.query<any>(
+      `SELECT * FROM jadwal_cicilan WHERE paket_id = ? ORDER BY termin_ke ASC`,
+      [pkg.paket_id]
+    );
+    if (rows.length === 0) continue;
+
+    // Collect component bill IDs (prefer linked tagihan.paket_id, fallback to stored tagihan_ids_json)
+    let linkedBills = await tx.query<any>(
+      `SELECT id, nominal_tagihan, nominal_terbayar, sisa_tagihan FROM tagihan WHERE paket_id = ? AND status != 'DIBATALKAN'`,
+      [pkg.paket_id]
+    );
+    if (linkedBills.length === 0 && rows[0].tagihan_ids_json) {
+      try {
+        const ids: string[] = JSON.parse(rows[0].tagihan_ids_json);
+        if (ids.length > 0) {
+          const placeholders = ids.map(() => '?').join(',');
+          linkedBills = await tx.query<any>(
+            `SELECT id, nominal_tagihan, nominal_terbayar, sisa_tagihan FROM tagihan WHERE id IN (${placeholders}) AND status != 'DIBATALKAN'`,
+            ids
+          );
+        }
+      } catch {
+        linkedBills = [];
+      }
+    }
+    if (linkedBills.length === 0) continue;
+
+    const totalComponentTagihan = linkedBills.reduce((s, b) => s + Number(b.nominal_tagihan || 0), 0);
+    const totalComponentPaid = linkedBills.reduce((s, b) => s + Number(b.nominal_terbayar || 0), 0);
+    const totalSchedNominal = rows.reduce((s, r) => s + Number(r.nominal || 0), 0);
+
+    // If component bill net total changed (e.g. via Edit Tagihan), proportionally adjust schedule totals while preserving termin count
+    if (Math.abs(totalComponentTagihan - totalSchedNominal) > 1 && totalComponentTagihan >= 0) {
+      const n = rows.length;
+      const base = Math.floor(totalComponentTagihan / n);
+      const rem = totalComponentTagihan - base * n;
+      for (let i = 0; i < n; i++) {
+        rows[i].nominal = i === n - 1 ? base + rem : base;
+      }
+    }
+
+    let paidPool = totalComponentPaid;
+    for (const r of rows) {
+      const nom = Number(r.nominal || 0);
+      const paidForRow = Math.min(nom, Math.max(0, paidPool));
+      const sisa = Math.max(0, nom - paidForRow);
+      const status = sisa === 0 && nom > 0 ? 'LUNAS' : paidForRow > 0 ? 'SEBAGIAN' : 'BELUM_LUNAS';
+      paidPool = Math.max(0, paidPool - paidForRow);
+      await tx.run(
+        `UPDATE jadwal_cicilan SET nominal = ?, terbayar = ?, sisa = ?, status = ? WHERE id = ?`,
+        [nom, paidForRow, sisa, status, r.id]
+      );
+    }
+  }
+}
+
+/**
+ * Pure Accumulation Termin 1–6 Package (NO DUPLICATE BILLS!)
+ * - Accumulates student's existing real mandatory bills (Kelas A/1/7: SPP 12 bln + UP + UB; Kelas B/2-6/8-9: SPP 12 bln + Daftar Ulang)
+ * - Optionally includes checked extra bills (Study Tour, Kelas Khusus, etc.)
+ * - Full 1-year (termin=1, jumlah_tahun=1) or multi-year (jumlah_tahun>=2) payment applies tiered Diskon Pelunasan
+ *   strictly to SPP + Bangunan + Daftar Ulang (NEVER Uang Pangkal!)
+ * - Rounding remainder goes on the FINAL termin!
  */
 export async function generateAnnualInstallmentPackage(
   db: DbAdapter,
@@ -244,54 +488,204 @@ export async function generateAnnualInstallmentPackage(
   params: {
     tahun_ajaran_id: string;
     siswa_id: string;
-    spp_bulanan: number;
-    jumlah_bulan_spp: number; // 1..12 (prorated for mid-year entrants)
-    uang_bangunan: number;
-    uang_pangkal: number;
     jumlah_cicilan: number; // 1..6
+    jumlah_tahun?: number; // 1, 2, 3 (default 1)
+    extra_tagihan_ids?: string[];
     apply_diskon_pelunasan?: boolean;
     tanggal_mulai_cicilan?: string;
+    auto_generate_mandatory?: boolean;
+    // Optional overrides (also keeps backward compatibility)
+    spp_bulanan?: number;
+    jumlah_bulan_spp?: number;
+    uang_bangunan?: number;
+    uang_pangkal?: number;
+    daftar_ulang?: number;
   }
 ) {
   await assertYearEditable(db, params.tahun_ajaran_id);
-  const termin = Math.min(6, Math.max(1, Math.floor(params.jumlah_cicilan)));
-  const months = Math.min(12, Math.max(1, Math.floor(params.jumlah_bulan_spp)));
+  const termin = Math.min(6, Math.max(1, Math.floor(Number(params.jumlah_cicilan || 1))));
+  const jumlahTahun = Math.min(6, Math.max(1, Math.floor(Number(params.jumlah_tahun || 1))));
 
-  const siswa = await db.get<any>(`SELECT * FROM master_siswa WHERE id = ?`, [params.siswa_id]);
+  const siswa = await db.get<any>(
+    `SELECT s.*, j.nama as jenjang_nama FROM master_siswa s LEFT JOIN master_jenjang j ON j.id = s.jenjang_id WHERE s.id = ?`,
+    [params.siswa_id]
+  );
   if (!siswa) throw new Error('Siswa tidak ditemukan.');
 
-  const settings = await db.get<any>(`SELECT diskon_pelunasan_persen FROM master_pengaturan LIMIT 1`);
-  const disc = await getActiveDiscountForStudent(db, siswa.id, params.tahun_ajaran_id);
+  const ta = await db.get<any>(`SELECT * FROM master_tahun_ajaran WHERE id = ?`, [params.tahun_ajaran_id]);
+  if (!ta) throw new Error('Tahun ajaran tidak ditemukan.');
 
-  const sppGross = Number(params.spp_bulanan) * months;
-  const ubGross = Number(params.uang_bangunan);
-  const upGross = Number(params.uang_pangkal);
-
-  let sppPot = disc && Number(disc.berlaku_spp) === 1 ? calcDiscountAmount(sppGross, disc) : 0;
-  let ubPot = disc && Number(disc.berlaku_bangunan) === 1 ? calcDiscountAmount(ubGross, disc) : 0;
-
-  // Diskon pelunasan ONLY if 12m SPP + UB + UP paid in 1 full payment
-  let diskonPelunasan = 0;
-  if (params.apply_diskon_pelunasan && termin === 1 && months === 12) {
-    const pct = Number(settings?.diskon_pelunasan_persen ?? 5);
-    const eligibleBase = (sppGross - sppPot) + (ubGross - ubPot);
-    diskonPelunasan = Math.round((eligibleBase * pct) / 100);
+  // Ensure student has their real mandatory bills first (no duplicate bills!)
+  if (params.auto_generate_mandatory !== false) {
+    await generateMandatoryBillsForStudent(db, user, {
+      tahun_ajaran_id: params.tahun_ajaran_id,
+      siswa_id: params.siswa_id,
+      override_spp: params.spp_bulanan,
+      override_uang_bangunan: params.uang_bangunan,
+      override_uang_pangkal: params.uang_pangkal,
+      override_daftar_ulang: params.daftar_ulang,
+    });
   }
 
-  const totalGross = sppGross + ubGross + upGross;
-  const totalPotongan = sppPot + ubPot + diskonPelunasan;
-  const totalNet = Math.max(0, totalGross - totalPotongan);
+  // Check if student already has an active package for this year
+  const existingPkg = await db.query<any>(
+    `SELECT * FROM jadwal_cicilan WHERE siswa_id = ? AND tahun_ajaran_id = ?`,
+    [siswa.id, params.tahun_ajaran_id]
+  );
+  if (existingPkg.length > 0) {
+    const anyPaid = existingPkg.some((p) => Number(p.terbayar || 0) > 0);
+    if (anyPaid) {
+      throw new Error('Siswa sudah memiliki paket termin aktif yang sebagian sudah dibayar. Batalkan/sesuaikan paket lama terlebih dahulu jika ingin mengganti.');
+    }
+    // Cleanly replace unpaid old package
+    const oldPkgId = existingPkg[0].paket_id;
+    await db.run(`UPDATE tagihan SET paket_id = NULL WHERE paket_id = ?`, [oldPkgId]);
+    await db.run(`DELETE FROM jadwal_cicilan WHERE paket_id = ?`, [oldPkgId]);
+  }
 
-  // Split into 1..6 installments; rounding remainder goes on the LAST installment (PRD §17)
-  const basePerTermin = Math.floor(totalNet / termin);
-  const remainder = totalNet - basePerTermin * termin;
+  const settings = await db.get<any>(
+    `SELECT diskon_pelunasan_persen, diskon_pelunasan_multi_tahun_persen FROM master_pengaturan LIMIT 1`
+  );
+  const disc1YrPct = Number(settings?.diskon_pelunasan_persen ?? 5);
+  const discMultiYrPct = Number(settings?.diskon_pelunasan_multi_tahun_persen ?? 10);
+
+  // Fetch all active unpaid/partial bills for this student & academic year
+  const allYearBills = await db.query<any>(
+    `SELECT t.*, jp.kode as jenis_kode, jp.nama as jenis_nama, jp.is_wajib, jp.eligible_potongan_khusus
+     FROM tagihan t
+     JOIN master_jenis_pembayaran jp ON jp.id = t.jenis_pembayaran_id
+     WHERE t.siswa_id = ? AND t.tahun_ajaran_id = ? AND t.status != 'DIBATALKAN' AND t.sisa_tagihan > 0
+     ORDER BY t.jatuh_tempo ASC, t.created_at ASC`,
+    [siswa.id, params.tahun_ajaran_id]
+  );
+
+  const extraSet = new Set(params.extra_tagihan_ids || []);
+  const mandatoryCodes = new Set(['SPP', 'UANG_PANGKAL', 'UANG_BANGUNAN', 'DAFTAR_ULANG']);
+
+  const componentBills = allYearBills.filter(
+    (b) => mandatoryCodes.has(b.jenis_kode) || Number(b.is_wajib) === 1 || extraSet.has(b.id)
+  );
+
+  if (componentBills.length === 0) {
+    throw new Error('Tidak ada tagihan belum lunas untuk diakumulasikan ke dalam paket termin.');
+  }
 
   const paketId = `PKT-${Date.now().toString(36).toUpperCase()}`;
-  const startDate = new Date(params.tanggal_mulai_cicilan || '2026-07-10');
+  const startDate = new Date(params.tanggal_mulai_cicilan || `${ta.tanggal_mulai.slice(0, 7)}-10`);
   const now = new Date().toISOString();
+
+  // Optional multi-year prepayment (jumlah_tahun >= 2) creates explicit future-year component bill(s) for SPP 12 bln + Daftar Ulang
+  const extraYearBillsToCreate: Array<{ id: string; label: string; nominal: number; jpId: string }> = [];
+  if (jumlahTahun >= 2 && termin === 1) {
+    const sppSample = componentBills.find((b) => b.jenis_kode === 'SPP');
+    const sppPerMonth = Number(params.spp_bulanan || sppSample?.nominal_awal || 200000);
+    const duNominal = Number(
+      params.daftar_ulang || (await resolveTariffNominal(db, params.tahun_ajaran_id, siswa, 'JP-DU', 600000))
+    );
+    for (let yrIdx = 2; yrIdx <= jumlahTahun; yrIdx++) {
+      extraYearBillsToCreate.push({
+        id: uuidv4(),
+        jpId: 'JP-SPP',
+        label: `Pelunasan SPP 12 Bulan (Tahun ke-${yrIdx})`,
+        nominal: sppPerMonth * 12,
+      });
+      if (duNominal > 0) {
+        extraYearBillsToCreate.push({
+          id: uuidv4(),
+          jpId: 'JP-DU',
+          label: `Pelunasan Daftar Ulang (Tahun ke-${yrIdx})`,
+          nominal: duNominal,
+        });
+      }
+    }
+  }
+
+  // Tiered full-payment discount: applies when termin === 1 (full 1 year or >1 year)
+  // Strictly on SPP, Uang Bangunan, Daftar Ulang (NEVER Uang Pangkal!)
+  const applyPelunasan = params.apply_diskon_pelunasan !== false && termin === 1;
+  const diskonPersen = applyPelunasan ? (jumlahTahun >= 2 ? discMultiYrPct : disc1YrPct) : 0;
+
+  let totalGross = 0;
+  let totalPotonganSebelum = 0;
+  let totalDiskonPelunasan = 0;
+  let totalNet = 0;
+  const includedIds: string[] = [];
   const schedule: any[] = [];
 
   await db.transaction(async (tx) => {
+    // 1. Insert any multi-year prepayment bills (only when jumlahTahun >= 2)
+    for (const eb of extraYearBillsToCreate) {
+      const pelDisc = diskonPersen > 0 ? Math.round((eb.nominal * diskonPersen) / 100) : 0;
+      const net = Math.max(0, eb.nominal - pelDisc);
+      await tx.run(
+        `INSERT INTO tagihan (id, tahun_ajaran_id, siswa_id, unit_id, kelas_id, jenis_pembayaran_id, skema, periode_bulan, periode_label, jatuh_tempo, nominal_awal, nominal_potongan, nominal_tagihan, nominal_terbayar, sisa_tagihan, status, is_piutang_lama, paket_id, catatan, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'CICILAN', ?, ?, ?, ?, ?, ?, 0, ?, 'BELUM_LUNAS', 0, ?, ?, ?)`,
+        [
+          eb.id,
+          params.tahun_ajaran_id,
+          siswa.id,
+          siswa.unit_id,
+          siswa.kelas_id,
+          eb.jpId,
+          ta.tanggal_mulai.slice(0, 7),
+          eb.label,
+          startDate.toISOString().slice(0, 10),
+          eb.nominal,
+          pelDisc,
+          net,
+          net,
+          paketId,
+          `Pelunasan ${jumlahTahun} Tahun | Diskon Pelunasan ${diskonPersen}%`,
+          now,
+        ]
+      );
+      totalGross += eb.nominal;
+      totalDiskonPelunasan += pelDisc;
+      totalNet += net;
+      includedIds.push(eb.id);
+    }
+
+    // 2. Link existing real component bills to this paketId (NEVER duplicating!) and apply pelunasan discount if applicable
+    for (const b of componentBills) {
+      const nomAwal = Number(b.nominal_awal || 0);
+      const nomPotExisting = Number(b.nominal_potongan || 0);
+      const sisaExisting = Number(b.sisa_tagihan || 0);
+      const paidExisting = Number(b.nominal_terbayar || 0);
+
+      totalGross += nomAwal;
+      totalPotonganSebelum += nomPotExisting;
+
+      const isEligiblePelunasan =
+        diskonPersen > 0 &&
+        b.jenis_kode !== 'UANG_PANGKAL' &&
+        (b.jenis_kode === 'SPP' || b.jenis_kode === 'UANG_BANGUNAN' || b.jenis_kode === 'DAFTAR_ULANG');
+
+      let addDisc = 0;
+      if (isEligiblePelunasan && sisaExisting > 0) {
+        addDisc = Math.round((sisaExisting * diskonPersen) / 100);
+      }
+
+      const newPot = nomPotExisting + addDisc;
+      const newTagihan = Math.max(paidExisting, nomAwal - newPot);
+      const newSisa = Math.max(0, newTagihan - paidExisting);
+      const newStatus = newSisa === 0 ? 'LUNAS' : paidExisting > 0 ? 'SEBAGIAN' : 'BELUM_LUNAS';
+      const noteSuffix = addDisc > 0 ? ` | Diskon Pelunasan ${diskonPersen}% (-Rp${addDisc.toLocaleString('id-ID')})` : '';
+      const newCatatan = `${b.catatan || ''}${noteSuffix}`.replace(/^\s*\|\s*/, '').trim() || null;
+
+      await tx.run(
+        `UPDATE tagihan SET paket_id = ?, skema = 'CICILAN', nominal_potongan = ?, nominal_tagihan = ?, sisa_tagihan = ?, status = ?, catatan = ? WHERE id = ?`,
+        [paketId, newPot, newTagihan, newSisa, newStatus, newCatatan, b.id]
+      );
+
+      totalDiskonPelunasan += addDisc;
+      totalNet += newSisa;
+      includedIds.push(b.id);
+    }
+
+    // 3. Split accumulated remaining total into 1..6 termins (rounding remainder on LAST termin)
+    const basePerTermin = Math.floor(totalNet / termin);
+    const remainder = totalNet - basePerTermin * termin;
+
     for (let i = 1; i <= termin; i++) {
       const amount = i === termin ? basePerTermin + remainder : basePerTermin;
       const due = new Date(startDate);
@@ -300,39 +694,26 @@ export async function generateAnnualInstallmentPackage(
 
       const schedId = uuidv4();
       await tx.run(
-        `INSERT INTO jadwal_cicilan (id, tahun_ajaran_id, siswa_id, paket_id, termin_ke, total_termin, jatuh_tempo, nominal, terbayar, sisa, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'BELUM_LUNAS', ?)`,
-        [schedId, params.tahun_ajaran_id, siswa.id, paketId, i, termin, dueStr, amount, amount, now]
-      );
-
-      // Also create a corresponding bill row so FIFO payment allocation seamlessly pays it!
-      const tagihanId = uuidv4();
-      const label =
-        termin === 1
-          ? `Paket Tahunan Lunas (SPP ${months} Bln + UB + UP)`
-          : `Paket Cicilan Termin ${i}/${termin} (SPP ${months} Bln + UB + UP)`;
-      await tx.run(
-        `INSERT INTO tagihan (id, tahun_ajaran_id, siswa_id, unit_id, kelas_id, jenis_pembayaran_id, skema, periode_bulan, periode_label, jatuh_tempo, nominal_awal, nominal_potongan, nominal_tagihan, nominal_terbayar, sisa_tagihan, status, is_piutang_lama, catatan, created_at)
-         VALUES (?, ?, ?, ?, ?, 'JP-SPP', 'CICILAN', ?, ?, ?, ?, ?, ?, 0, ?, 'BELUM_LUNAS', 0, ?, ?)`,
+        `INSERT INTO jadwal_cicilan (id, tahun_ajaran_id, siswa_id, paket_id, termin_ke, total_termin, jatuh_tempo, nominal, terbayar, sisa, status, tagihan_ids_json, diskon_pelunasan, jumlah_tahun, catatan, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'BELUM_LUNAS', ?, ?, ?, ?, ?)`,
         [
-          tagihanId,
+          schedId,
           params.tahun_ajaran_id,
           siswa.id,
-          siswa.unit_id,
-          siswa.kelas_id,
-          dueStr.slice(0, 7),
-          label,
+          paketId,
+          i,
+          termin,
           dueStr,
-          i === termin ? amount + totalPotongan : amount,
-          i === termin ? totalPotongan : 0,
           amount,
           amount,
-          `Paket ${paketId} | SPP:${sppGross} UB:${ubGross} UP:${upGross}${diskonPelunasan > 0 ? ` | Diskon Pelunasan:${diskonPelunasan}` : ''}`,
+          JSON.stringify(includedIds),
+          i === 1 ? totalDiskonPelunasan : 0,
+          jumlahTahun,
+          `Akumulasi ${includedIds.length} komponen tagihan (${termin} termin${jumlahTahun > 1 ? `, ${jumlahTahun} tahun` : ''})`,
           now,
         ]
       );
-
-      schedule.push({ termin_ke: i, total_termin: termin, jatuh_tempo: dueStr, nominal: amount, tagihan_id: tagihanId });
+      schedule.push({ id: schedId, termin_ke: i, total_termin: termin, jatuh_tempo: dueStr, nominal: amount });
     }
 
     await writeAuditLog(tx, {
@@ -340,12 +721,107 @@ export async function generateAnnualInstallmentPackage(
       aksi: 'CREATE_PAKET_CICILAN',
       modul: 'TAGIHAN',
       record_id: paketId,
-      data_sesudah: { siswa_id: siswa.id, totalGross, totalPotongan, totalNet, termin, schedule },
-      keterangan: `Pembuatan paket tahunan/cicilan (${termin} termin) total Rp${totalNet.toLocaleString('id-ID')} untuk ${siswa.nama_lengkap}`,
+      data_sesudah: {
+        siswa_id: siswa.id,
+        totalGross,
+        totalPotonganSebelum,
+        totalDiskonPelunasan,
+        diskonPersen,
+        jumlahTahun,
+        totalNet,
+        termin,
+        included_tagihan_count: includedIds.length,
+      },
+      keterangan: `Akumulasi paket termin (${termin} termin, ${jumlahTahun} thn, ${includedIds.length} komponen, diskon pelunasan ${diskonPersen}%) total Rp${totalNet.toLocaleString('id-ID')} untuk ${siswa.nama_lengkap}`,
     });
   });
 
-  return { paket_id: paketId, total_gross: totalGross, total_potongan: totalPotongan, total_net: totalNet, termin, schedule };
+  return {
+    paket_id: paketId,
+    total_gross: totalGross,
+    total_potongan: totalPotonganSebelum + totalDiskonPelunasan,
+    diskon_pelunasan: totalDiskonPelunasan,
+    diskon_persen: diskonPersen,
+    jumlah_tahun: jumlahTahun,
+    total_net: totalNet,
+    termin,
+    component_count: includedIds.length,
+    schedule,
+  };
+}
+
+export async function cancelInstallmentPackage(db: DbAdapter, user: AuthUser, paketId: string) {
+  const rows = await db.query<any>(`SELECT * FROM jadwal_cicilan WHERE paket_id = ? ORDER BY termin_ke ASC`, [paketId]);
+  if (rows.length === 0) throw new Error('Paket termin tidak ditemukan.');
+  await assertYearEditable(db, rows[0].tahun_ajaran_id);
+
+  await db.transaction(async (tx) => {
+    await tx.run(
+      `UPDATE tagihan SET paket_id = NULL, skema = CASE WHEN jenis_pembayaran_id = 'JP-SPP' THEN 'BULANAN' ELSE 'TAHUNAN' END WHERE paket_id = ?`,
+      [paketId]
+    );
+    await tx.run(`DELETE FROM jadwal_cicilan WHERE paket_id = ?`, [paketId]);
+    await writeAuditLog(tx, {
+      user,
+      aksi: 'CANCEL_PAKET_CICILAN',
+      modul: 'TAGIHAN',
+      record_id: paketId,
+      data_sebelum: rows,
+      keterangan: `Pembatalan skema paket termin ${paketId} (tagihan komponen tetap utuh)`,
+    });
+  });
+
+  return { cancelled: true, paket_id: paketId };
+}
+
+/**
+ * Priority allocation when paying a Termin (Akumulasi):
+ * 1. Uang Pangkal / Daftar Ulang
+ * 2. Uang Bangunan
+ * 3. SPP bulanan berurutan (Juli -> Juni)
+ * 4. Tagihan tambahan (Study Tour, Kelas Khusus, dll.)
+ */
+async function buildTerminComponentAllocations(
+  tx: DbClient,
+  siswaId: string,
+  paketId: string,
+  amountToPay: number
+): Promise<CustomAllocationInput[]> {
+  const bills = await tx.query<any>(
+    `SELECT t.*, jp.kode as jenis_kode
+     FROM tagihan t
+     JOIN master_jenis_pembayaran jp ON jp.id = t.jenis_pembayaran_id
+     WHERE t.siswa_id = ? AND t.paket_id = ? AND t.sisa_tagihan > 0 AND t.status != 'DIBATALKAN'`,
+    [siswaId, paketId]
+  );
+
+  const priorityRank = (kode: string) => {
+    if (kode === 'UANG_PANGKAL' || kode === 'DAFTAR_ULANG') return 1;
+    if (kode === 'UANG_BANGUNAN') return 2;
+    if (kode === 'SPP') return 3;
+    return 4;
+  };
+
+  bills.sort((a, b) => {
+    const pa = priorityRank(a.jenis_kode);
+    const pb = priorityRank(b.jenis_kode);
+    if (pa !== pb) return pa - pb;
+    const perA = String(a.periode_bulan || a.jatuh_tempo || '');
+    const perB = String(b.periode_bulan || b.jatuh_tempo || '');
+    return perA.localeCompare(perB);
+  });
+
+  let rem = amountToPay;
+  const allocs: CustomAllocationInput[] = [];
+  for (const b of bills) {
+    if (rem <= 0) break;
+    const due = Number(b.sisa_tagihan || 0);
+    if (due <= 0) continue;
+    const take = Math.min(rem, due);
+    allocs.push({ tagihan_id: b.id, nominal: take });
+    rem -= take;
+  }
+  return allocs;
 }
 
 export interface PaymentMethodInput {
@@ -557,6 +1033,7 @@ export async function createPaymentTransaction(
     methods: PaymentMethodInput[];
     selected_tagihan_ids?: string[];
     custom_allocations?: CustomAllocationInput[];
+    paket_id?: string;
     idempotency_key?: string;
     catatan?: string;
     base_url?: string;
@@ -608,9 +1085,14 @@ export async function createPaymentTransaction(
     const trxId = uuidv4();
     const status = hasPendingTransfer ? 'PENDING_VERIFICATION' : 'SUCCESS';
 
+    let effectiveCustomAllocations = params.custom_allocations;
+    if (params.paket_id && (!effectiveCustomAllocations || effectiveCustomAllocations.length === 0)) {
+      effectiveCustomAllocations = await buildTerminComponentAllocations(tx, siswa.id, params.paket_id, totalBayar);
+    }
+
     const plannedAllocJson =
-      params.custom_allocations && params.custom_allocations.length > 0
-        ? JSON.stringify(params.custom_allocations)
+      effectiveCustomAllocations && effectiveCustomAllocations.length > 0
+        ? JSON.stringify(effectiveCustomAllocations)
         : null;
 
     await tx.run(
@@ -670,7 +1152,7 @@ export async function createPaymentTransaction(
         totalBayar,
         params.methods,
         params.selected_tagihan_ids,
-        params.custom_allocations
+        effectiveCustomAllocations
       );
     }
 
@@ -859,6 +1341,9 @@ async function finalizeVerifiedPayment(
       );
     }
   }
+
+  // Sync any linked Termin 1–6 installment schedules with updated component bill progress
+  await syncInstallmentSchedulesForStudent(tx, siswa.id);
 
   // Issue final unique receipt (KWITANSI) with QR verification token
   const sisaKewajiban = await getStudentTotalArrears(tx, siswa.id);
@@ -1091,6 +1576,9 @@ export async function reverseTransaction(
       );
     }
 
+    // Sync installment schedules after reversal
+    await syncInstallmentSchedulesForStudent(tx, trx.siswa_id);
+
     // Mark receipt as CANCELLED (QR public verification will now show CANCELLED)
     await tx.run(`UPDATE kwitansi SET status = 'CANCELLED' WHERE transaksi_id = ?`, [trxId]);
 
@@ -1262,5 +1750,387 @@ export async function decideExpense(
     });
 
     return tx.get(`SELECT * FROM pengeluaran WHERE id = ?`, [expenseId]);
+  });
+}
+
+// ============================================================================
+// EDIT TAGIHAN SISWA & EDIT TRANSAKSI PEMBAYARAN (Dengan Sinkronisasi Penuh & Audit Log)
+// ============================================================================
+export async function editBill(
+  db: DbAdapter,
+  user: AuthUser,
+  tagihanId: string,
+  params: {
+    jenis_pembayaran_id?: string;
+    periode_label?: string;
+    jatuh_tempo?: string;
+    nominal_awal?: number;
+    nominal_potongan?: number;
+    catatan?: string;
+    alasan_edit?: string;
+  }
+) {
+  const bill = await db.get<any>(`SELECT * FROM tagihan WHERE id = ?`, [tagihanId]);
+  if (!bill) throw new Error('Tagihan tidak ditemukan.');
+  if (bill.status === 'DIBATALKAN') throw new Error('Tagihan yang sudah dibatalkan tidak dapat diedit.');
+  if (!bill.is_piutang_lama) {
+    await assertYearEditable(db, bill.tahun_ajaran_id);
+  }
+
+  const newJenisId = params.jenis_pembayaran_id || bill.jenis_pembayaran_id;
+  const newLabel = params.periode_label !== undefined ? String(params.periode_label).trim() : bill.periode_label;
+  const newDue = params.jatuh_tempo || bill.jatuh_tempo;
+  const newAwal = params.nominal_awal !== undefined ? Number(params.nominal_awal) : Number(bill.nominal_awal);
+  const newPot = params.nominal_potongan !== undefined ? Number(params.nominal_potongan) : Number(bill.nominal_potongan);
+  if (newAwal < 0 || newPot < 0) throw new Error('Nominal dan potongan tidak boleh negatif.');
+
+  const newNet = Math.max(0, newAwal - newPot);
+  const paid = Number(bill.nominal_terbayar || 0);
+  if (newNet < paid) {
+    throw new Error(
+      `Nominal tagihan baru (Rp${newNet.toLocaleString('id-ID')}) tidak boleh lebih kecil dari nominal yang sudah dibayar (Rp${paid.toLocaleString('id-ID')}). Edit transaksi pembayarannya terlebih dahulu.`
+    );
+  }
+
+  const newSisa = Math.max(0, newNet - paid);
+  const newStatus = newSisa === 0 ? 'LUNAS' : paid > 0 ? 'SEBAGIAN' : 'BELUM_LUNAS';
+  const newCatatan = params.catatan !== undefined ? params.catatan : bill.catatan;
+
+  return db.transaction(async (tx) => {
+    await tx.run(
+      `UPDATE tagihan
+       SET jenis_pembayaran_id = ?, periode_label = ?, jatuh_tempo = ?, nominal_awal = ?, nominal_potongan = ?, nominal_tagihan = ?, sisa_tagihan = ?, status = ?, catatan = ?
+       WHERE id = ?`,
+      [newJenisId, newLabel, newDue, newAwal, newPot, newNet, newSisa, newStatus, newCatatan, tagihanId]
+    );
+
+    await syncInstallmentSchedulesForStudent(tx, bill.siswa_id, bill.tahun_ajaran_id);
+
+    const updated = await tx.get<any>(`SELECT * FROM tagihan WHERE id = ?`, [tagihanId]);
+    await writeAuditLog(tx, {
+      user,
+      aksi: 'EDIT_TAGIHAN',
+      modul: 'TAGIHAN',
+      record_id: tagihanId,
+      data_sebelum: bill,
+      data_sesudah: updated,
+      keterangan: `Edit tagihan "${bill.periode_label}": Rp${Number(bill.nominal_tagihan).toLocaleString('id-ID')} -> Rp${newNet.toLocaleString('id-ID')}${params.alasan_edit ? ` (${params.alasan_edit})` : ''}`,
+    });
+    return updated;
+  });
+}
+
+export async function deleteBill(db: DbAdapter, user: AuthUser, tagihanId: string, alasan?: string) {
+  const bill = await db.get<any>(`SELECT * FROM tagihan WHERE id = ?`, [tagihanId]);
+  if (!bill) throw new Error('Tagihan tidak ditemukan.');
+  if (!bill.is_piutang_lama) {
+    await assertYearEditable(db, bill.tahun_ajaran_id);
+  }
+  if (Number(bill.nominal_terbayar || 0) > 0) {
+    throw new Error('Tagihan yang sudah memiliki pembayaran tidak dapat dihapus. Edit atau batalkan transaksi pembayarannya terlebih dahulu.');
+  }
+
+  return db.transaction(async (tx) => {
+    await tx.run(`DELETE FROM tagihan WHERE id = ?`, [tagihanId]);
+    await syncInstallmentSchedulesForStudent(tx, bill.siswa_id, bill.tahun_ajaran_id);
+    await writeAuditLog(tx, {
+      user,
+      aksi: 'DELETE_TAGIHAN',
+      modul: 'TAGIHAN',
+      record_id: tagihanId,
+      data_sebelum: bill,
+      keterangan: `Hapus tagihan "${bill.periode_label}" Rp${Number(bill.nominal_tagihan).toLocaleString('id-ID')}${alasan ? ` — ${alasan}` : ''}`,
+    });
+    return { deleted: true, id: tagihanId };
+  });
+}
+
+export async function editPaymentTransaction(
+  db: DbAdapter,
+  user: AuthUser,
+  trxId: string,
+  params: {
+    tanggal: string;
+    methods: PaymentMethodInput[];
+    custom_allocations?: CustomAllocationInput[];
+    catatan?: string;
+    alasan_edit: string;
+  }
+) {
+  if (!params.alasan_edit || !params.alasan_edit.trim()) {
+    throw new Error('Alasan koreksi/edit pembayaran wajib diisi untuk jejak Audit Log.');
+  }
+  if (!params.methods || params.methods.length === 0) {
+    throw new Error('Minimal satu metode pembayaran wajib diisi.');
+  }
+
+  const trx = await db.get<any>(`SELECT * FROM transaksi WHERE id = ?`, [trxId]);
+  if (!trx) throw new Error('Transaksi pembayaran tidak ditemukan.');
+  if (Number(trx.is_reversal) === 1 || trx.status === 'REVERSED') {
+    throw new Error('Transaksi reversal atau yang sudah dibatalkan tidak dapat diedit.');
+  }
+  await assertYearEditable(db, trx.tahun_ajaran_id);
+
+  const siswa = await db.get<any>(`SELECT * FROM master_siswa WHERE id = ?`, [trx.siswa_id]);
+  if (!siswa) throw new Error('Data siswa tidak ditemukan.');
+
+  const totalBayar = params.methods.reduce((s, m) => s + Number(m.nominal || 0), 0);
+  if (totalBayar <= 0) throw new Error('Total nominal pembayaran harus lebih dari 0.');
+
+  const hasPendingTransfer = params.methods.some((m) => m.metode === 'TRANSFER' && !m.auto_verify_transfer);
+  const newTanggal = params.tanggal || trx.tanggal;
+  const [yr, mo] = newTanggal.slice(0, 7).split('-');
+  const now = new Date().toISOString();
+
+  return db.transaction(async (tx) => {
+    const oldMethods = await tx.query<any>(`SELECT * FROM transaksi_metode WHERE transaksi_id = ?`, [trxId]);
+    const oldAllocations = await tx.query<any>(`SELECT * FROM alokasi_pembayaran WHERE transaksi_id = ?`, [trxId]);
+
+    const oldTabunganUsed =
+      trx.status === 'SUCCESS'
+        ? oldMethods.filter((m) => m.metode === 'TABUNGAN').reduce((s, m) => s + Number(m.nominal || 0), 0)
+        : 0;
+    const newTabunganUsed = !hasPendingTransfer
+      ? params.methods.filter((m) => m.metode === 'TABUNGAN').reduce((s, m) => s + Number(m.nominal || 0), 0)
+      : 0;
+
+    // Validate savings balance delta before touching anything
+    if (newTabunganUsed > oldTabunganUsed) {
+      const currentSaldo = await getStudentSavingsBalance(tx, siswa.id);
+      const extraNeeded = newTabunganUsed - oldTabunganUsed;
+      if (currentSaldo < extraNeeded) {
+        throw new Error(
+          `Saldo tabungan siswa tidak mencukupi untuk tambahan potong tabungan sebesar Rp${extraNeeded.toLocaleString('id-ID')} (Saldo saat ini: Rp${currentSaldo.toLocaleString('id-ID')}).`
+        );
+      }
+    }
+
+    // 1. Rollback old allocations on tagihan if previously SUCCESS
+    if (trx.status === 'SUCCESS') {
+      for (const a of oldAllocations) {
+        const bill = await tx.get<any>(`SELECT * FROM tagihan WHERE id = ?`, [a.tagihan_id]);
+        if (!bill) continue;
+        const rolledPaid = Math.max(0, Number(bill.nominal_terbayar) - Number(a.nominal_dialokasikan));
+        const rolledSisa = Math.max(0, Number(bill.nominal_tagihan) - rolledPaid);
+        const rolledStatus = rolledPaid === 0 ? 'BELUM_LUNAS' : rolledSisa === 0 ? 'LUNAS' : 'SEBAGIAN';
+        await tx.run(
+          `UPDATE tagihan SET nominal_terbayar = ?, sisa_tagihan = ?, status = ? WHERE id = ?`,
+          [rolledPaid, rolledSisa, rolledStatus, bill.id]
+        );
+      }
+      await tx.run(`DELETE FROM alokasi_pembayaran WHERE transaksi_id = ?`, [trxId]);
+      await tx.run(`DELETE FROM kas_mutasi WHERE referensi_id = ? AND referensi_tipe = 'TRANSAKSI' AND is_reversal = 0`, [trxId]);
+    }
+
+    // 2. Record net savings adjustment if TABUNGAN amount changed
+    if (newTabunganUsed !== oldTabunganUsed) {
+      const saldoSebelum = await getStudentSavingsBalance(tx, siswa.id);
+      const delta = oldTabunganUsed - newTabunganUsed; // positive = refund to savings, negative = additional deduction
+      const saldoSesudah = saldoSebelum + delta;
+      const noTab = await nextSequence(tx, 'tabungan_mutasi', 'no_mutasi', `TAB/${yr}/${mo}/`);
+      await tx.run(
+        `INSERT INTO tabungan_mutasi (id, no_mutasi, tahun_ajaran_id, siswa_id, unit_id, tanggal, jenis_mutasi, nominal, saldo_sebelum, saldo_sesudah, transaksi_ref_id, operator_id, is_reversal, keterangan, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        [
+          uuidv4(),
+          noTab,
+          trx.tahun_ajaran_id,
+          siswa.id,
+          siswa.unit_id,
+          newTanggal,
+          delta > 0 ? 'KOREKSI' : 'PEMBAYARAN',
+          Math.abs(delta),
+          saldoSebelum,
+          saldoSesudah,
+          trxId,
+          user.id,
+          `Koreksi edit pembayaran ${trx.no_transaksi}: ${params.alasan_edit}`,
+          now,
+        ]
+      );
+    }
+
+    // 3. Replace transaksi_metode
+    await tx.run(`DELETE FROM transaksi_metode WHERE transaksi_id = ?`, [trxId]);
+    for (const m of params.methods) {
+      const verifStatus = m.metode === 'TRANSFER' && !m.auto_verify_transfer ? 'PENDING_VERIFICATION' : 'VERIFIED';
+      await tx.run(
+        `INSERT INTO transaksi_metode (id, transaksi_id, metode, nominal, bank_tujuan, pengirim, tanggal_transfer, file_id, verification_status, verified_by, verified_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          uuidv4(),
+          trxId,
+          m.metode,
+          Number(m.nominal),
+          m.bank_tujuan || null,
+          m.pengirim || null,
+          m.tanggal_transfer || (m.metode === 'TRANSFER' ? newTanggal : null),
+          m.file_id || null,
+          verifStatus,
+          verifStatus === 'VERIFIED' ? user.id : null,
+          verifStatus === 'VERIFIED' ? now : null,
+        ]
+      );
+    }
+
+    const plannedAllocJson =
+      params.custom_allocations && params.custom_allocations.length > 0
+        ? JSON.stringify(params.custom_allocations)
+        : null;
+
+    let totalAllocated = 0;
+    let overpayment = 0;
+    const newDetails: any[] = [];
+    let kwitansi: any = await tx.get(`SELECT * FROM kwitansi WHERE transaksi_id = ?`, [trxId]);
+
+    if (!hasPendingTransfer) {
+      // 4. Re-allocate onto rolled-back tagihan
+      const unpaidBills = await tx.query<any>(
+        `SELECT t.*, ta.tanggal_mulai as ta_mulai
+         FROM tagihan t
+         JOIN master_tahun_ajaran ta ON ta.id = t.tahun_ajaran_id
+         WHERE t.siswa_id = ? AND t.sisa_tagihan > 0 AND t.status != 'DIBATALKAN'
+         ORDER BY ta.tanggal_mulai ASC, t.jatuh_tempo ASC, t.created_at ASC`,
+        [siswa.id]
+      );
+      const billById = new Map(unpaidBills.map((b) => [b.id, b]));
+      const updatedSisaMap = new Map<string, number>();
+      let remaining = totalBayar;
+
+      if (params.custom_allocations && params.custom_allocations.length > 0) {
+        for (const ca of params.custom_allocations) {
+          if (remaining <= 0) break;
+          const reqAmt = Number(ca.nominal || 0);
+          if (reqAmt <= 0) continue;
+          const bill = billById.get(ca.tagihan_id);
+          if (!bill) continue;
+          const curDue = updatedSisaMap.has(bill.id) ? updatedSisaMap.get(bill.id)! : Number(bill.sisa_tagihan);
+          if (curDue <= 0) continue;
+          const alloc = Math.min(remaining, curDue, reqAmt);
+          if (alloc <= 0) continue;
+
+          const newSisa = Math.max(0, curDue - alloc);
+          const newPaid = Math.max(0, Number(bill.nominal_tagihan) - newSisa);
+          const newStatus = newSisa === 0 ? 'LUNAS' : 'SEBAGIAN';
+          await tx.run(`UPDATE tagihan SET nominal_terbayar = ?, sisa_tagihan = ?, status = ? WHERE id = ?`, [
+            newPaid,
+            newSisa,
+            newStatus,
+            bill.id,
+          ]);
+          await tx.run(
+            `INSERT INTO alokasi_pembayaran (id, transaksi_id, tagihan_id, tahun_ajaran_tagihan_id, nominal_dialokasikan, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [uuidv4(), trxId, bill.id, bill.tahun_ajaran_id, alloc, now]
+          );
+          updatedSisaMap.set(bill.id, newSisa);
+          remaining -= alloc;
+          totalAllocated += alloc;
+          newDetails.push({ tagihan_id: bill.id, periode_label: bill.periode_label, nominal_dialokasikan: alloc, sisa_tagihan: newSisa });
+        }
+      }
+
+      // Allocate any leftover FIFO
+      for (const bill of unpaidBills) {
+        if (remaining <= 0) break;
+        const curDue = updatedSisaMap.has(bill.id) ? updatedSisaMap.get(bill.id)! : Number(bill.sisa_tagihan);
+        if (curDue <= 0) continue;
+        const alloc = Math.min(remaining, curDue);
+        const newSisa = Math.max(0, curDue - alloc);
+        const newPaid = Math.max(0, Number(bill.nominal_tagihan) - newSisa);
+        const newStatus = newSisa === 0 ? 'LUNAS' : 'SEBAGIAN';
+        await tx.run(`UPDATE tagihan SET nominal_terbayar = ?, sisa_tagihan = ?, status = ? WHERE id = ?`, [
+          newPaid,
+          newSisa,
+          newStatus,
+          bill.id,
+        ]);
+        await tx.run(
+          `INSERT INTO alokasi_pembayaran (id, transaksi_id, tagihan_id, tahun_ajaran_tagihan_id, nominal_dialokasikan, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [uuidv4(), trxId, bill.id, bill.tahun_ajaran_id, alloc, now]
+        );
+        updatedSisaMap.set(bill.id, newSisa);
+        remaining -= alloc;
+        totalAllocated += alloc;
+        newDetails.push({ tagihan_id: bill.id, periode_label: bill.periode_label, nominal_dialokasikan: alloc, sisa_tagihan: newSisa });
+      }
+
+      overpayment = Math.max(0, remaining);
+
+      // 5. Re-record Kas Sekolah for TUNAI / TRANSFER
+      for (const m of params.methods) {
+        const amt = Number(m.nominal || 0);
+        if (amt <= 0 || m.metode === 'TABUNGAN') continue;
+        const noKas = await nextSequence(tx, 'kas_mutasi', 'no_mutasi', `KAS/${yr}/${mo}/`);
+        await tx.run(
+          `INSERT INTO kas_mutasi (id, no_mutasi, tahun_ajaran_id, tanggal, jenis_transaksi, sumber, tujuan, kategori, nominal, metode, unit_id, operator_id, referensi_id, referensi_tipe, is_reversal, keterangan, created_at)
+           VALUES (?, ?, ?, ?, 'PENERIMAAN', ?, 'KAS SEKOLAH', 'Pembayaran Pendidikan', ?, ?, ?, ?, ?, 'TRANSAKSI', 0, ?, ?)`,
+          [
+            uuidv4(),
+            noKas,
+            trx.tahun_ajaran_id,
+            newTanggal,
+            siswa.nama_lengkap,
+            amt,
+            m.metode,
+            siswa.unit_id,
+            user.id,
+            trxId,
+            `Pembayaran ${m.metode} (${trx.no_transaksi} — dikoreksi)`,
+            now,
+          ]
+        );
+      }
+
+      await tx.run(
+        `UPDATE transaksi
+         SET tanggal = ?, total_bayar = ?, total_dialokasikan = ?, kelebihan_bayar = ?, status = 'SUCCESS', catatan = ?, planned_allocations_json = ?
+         WHERE id = ?`,
+        [newTanggal, totalBayar, totalAllocated, overpayment, params.catatan ?? trx.catatan, plannedAllocJson, trxId]
+      );
+
+      // 6. Sync receipt (kwitansi)
+      const sisaKewajiban = await getStudentTotalArrears(tx, siswa.id);
+      if (kwitansi) {
+        await tx.run(
+          `UPDATE kwitansi SET tanggal = ?, total_nominal = ?, sisa_kewajiban = ?, status = 'VALID' WHERE id = ?`,
+          [newTanggal, totalBayar, sisaKewajiban, kwitansi.id]
+        );
+        kwitansi = await tx.get(`SELECT * FROM kwitansi WHERE id = ?`, [kwitansi.id]);
+      } else {
+        const noKwitansi = await generateReceiptNumber(tx, siswa.unit_id, newTanggal, 'PEMBAYARAN');
+        const verifyToken = `vrf-${crypto.randomBytes(8).toString('hex')}`;
+        const kwId = uuidv4();
+        await tx.run(
+          `INSERT INTO kwitansi (id, no_kwitansi, verify_token, tahun_ajaran_id, transaksi_id, tipe, siswa_id, unit_id, tanggal, total_nominal, sisa_kewajiban, status, cetak_count, diterbitkan_oleh, created_at)
+           VALUES (?, ?, ?, ?, ?, 'PEMBAYARAN', ?, ?, ?, ?, ?, 'VALID', 1, ?, ?)`,
+          [kwId, noKwitansi, verifyToken, trx.tahun_ajaran_id, trxId, siswa.id, siswa.unit_id, newTanggal, totalBayar, sisaKewajiban, user.id, now]
+        );
+        kwitansi = await tx.get(`SELECT * FROM kwitansi WHERE id = ?`, [kwId]);
+      }
+    } else {
+      await tx.run(
+        `UPDATE transaksi
+         SET tanggal = ?, total_bayar = ?, total_dialokasikan = 0, kelebihan_bayar = 0, status = 'PENDING_VERIFICATION', catatan = ?, planned_allocations_json = ?
+         WHERE id = ?`,
+        [newTanggal, totalBayar, params.catatan ?? trx.catatan, plannedAllocJson, trxId]
+      );
+    }
+
+    await syncInstallmentSchedulesForStudent(tx, siswa.id);
+
+    const updatedTrx = await tx.get(`SELECT * FROM transaksi WHERE id = ?`, [trxId]);
+    await writeAuditLog(tx, {
+      user,
+      aksi: 'EDIT_TRANSAKSI',
+      modul: 'TRANSAKSI',
+      record_id: trxId,
+      data_sebelum: { transaksi: trx, methods: oldMethods, allocations: oldAllocations },
+      data_sesudah: { transaksi: updatedTrx, methods: params.methods, allocations: newDetails, alasan_edit: params.alasan_edit },
+      keterangan: `Edit transaksi ${trx.no_transaksi}: Rp${Number(trx.total_bayar).toLocaleString('id-ID')} -> Rp${totalBayar.toLocaleString('id-ID')} | Alasan: ${params.alasan_edit}`,
+    });
+
+    return { transaksi: updatedTrx, kwitansi, details: newDetails };
   });
 }

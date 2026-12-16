@@ -15,6 +15,9 @@ import {
   Building,
   Layers,
   AlertCircle,
+  Pencil,
+  CalendarRange,
+  X,
 } from 'lucide-react';
 import { apiFetch, AuthUser, formatDate, formatRp, hasPerm } from '../lib/api';
 import {
@@ -54,6 +57,28 @@ export const PaymentPage: React.FC<Props> = ({
   const [selectedBillIds, setSelectedBillIds] = useState<string[]>([]);
   // Per-bill custom payment amount map (supports partial Uang Bangunan 1jt + full SPP 200rb in 1 transaction!)
   const [billPayMap, setBillPayMap] = useState<Record<string, number>>({});
+  // Active Termin 1-6 (Akumulasi) schedule for selected student
+  const [studentTermins, setStudentTermins] = useState<any[]>([]);
+  const [kasirScopeMode, setKasirScopeMode] = useState<'ITEM' | 'TERMIN'>('ITEM');
+  const [selectedTerminIds, setSelectedTerminIds] = useState<string[]>([]);
+
+  // Edit Pembayaran Siswa Modal state
+  const [editTrxModal, setEditTrxModal] = useState<any>(null);
+  const [editTrxBusy, setEditTrxBusy] = useState(false);
+  const [editTrxForm, setEditTrxForm] = useState({
+    tanggal: '',
+    mode: 'TUNAI' as PaymentMethodMode,
+    tunai: 0,
+    transfer: 0,
+    tabungan: 0,
+    bank_tujuan: '',
+    pengirim: '',
+    auto_verify_transfer: true,
+    catatan: '',
+    alasan_edit: '',
+    allocMap: {} as Record<string, number>,
+  });
+
   const [transactions, setTransactions] = useState<any[]>([]);
   const [trxSearch, setTrxSearch] = useState('');
   const [trxStatusFilter, setTrxStatusFilter] = useState('ALL');
@@ -120,6 +145,9 @@ export const PaymentPage: React.FC<Props> = ({
   useEffect(() => {
     if (!selectedSiswaId) {
       setSiswaDetail(null);
+      setStudentTermins([]);
+      setSelectedTerminIds([]);
+      setKasirScopeMode('ITEM');
       setSelectedBillIds([]);
       setBillPayMap({});
       setJumlahBayar(0);
@@ -128,21 +156,38 @@ export const PaymentPage: React.FC<Props> = ({
       setNominalTabungan(0);
       return;
     }
-    apiFetch(`/siswa/${selectedSiswaId}/detail`)
-      .then((d) => {
+    Promise.all([
+      apiFetch(`/siswa/${selectedSiswaId}/detail`),
+      apiFetch(`/paket-cicilan?siswa_id=${selectedSiswaId}&tahun_ajaran_id=${tahunAjaranId}`),
+    ])
+      .then(([d, pk]) => {
         setSiswaDetail(d);
+        const terminRows = Array.isArray(pk) ? pk : [];
+        setStudentTermins(terminRows);
+        const unpaidTermins = terminRows.filter((tm: any) => Number(tm.sisa) > 0);
         const unpaid = d.tagihan.filter((t: any) => Number(t.sisa_tagihan) > 0);
-        const initialIds = unpaid.length > 0 ? [unpaid[0].id] : [];
-        const initialMap: Record<string, number> = {};
-        if (unpaid.length > 0) initialMap[unpaid[0].id] = Number(unpaid[0].sisa_tagihan);
-        const initialSum = unpaid.length > 0 ? Number(unpaid[0].sisa_tagihan) : 0;
         const saldoTab = Number(d.saldo_tabungan || 0);
-        setSelectedBillIds(initialIds);
-        setBillPayMap(initialMap);
-        syncAmountsFromTotal(initialSum, saldoTab);
+
+        if (unpaidTermins.length > 0) {
+          setKasirScopeMode('TERMIN');
+          setSelectedTerminIds([unpaidTermins[0].id]);
+          setSelectedBillIds([]);
+          setBillPayMap({});
+          syncAmountsFromTotal(Number(unpaidTermins[0].sisa), saldoTab);
+        } else {
+          setKasirScopeMode('ITEM');
+          setSelectedTerminIds([]);
+          const initialIds = unpaid.length > 0 ? [unpaid[0].id] : [];
+          const initialMap: Record<string, number> = {};
+          if (unpaid.length > 0) initialMap[unpaid[0].id] = Number(unpaid[0].sisa_tagihan);
+          const initialSum = unpaid.length > 0 ? Number(unpaid[0].sisa_tagihan) : 0;
+          setSelectedBillIds(initialIds);
+          setBillPayMap(initialMap);
+          syncAmountsFromTotal(initialSum, saldoTab);
+        }
       })
       .catch((e) => onNotify(e.message, true));
-  }, [selectedSiswaId]);
+  }, [selectedSiswaId, tahunAjaranId]);
 
   const unpaidBills = useMemo(
     () => (siswaDetail?.tagihan || []).filter((t: any) => Number(t.sisa_tagihan) > 0),
@@ -347,14 +392,19 @@ export const PaymentPage: React.FC<Props> = ({
       return;
     }
 
-    // Build explicit per-bill partial allocations (e.g. Bangunan 1jt + SPP Agustus 200rb)
-    const customAllocations = unpaidBills
-      .filter((b: any) => selectedBillIds.includes(b.id))
-      .map((b: any) => ({
-        tagihan_id: b.id,
-        nominal: Number(billPayMap[b.id] ?? b.sisa_tagihan),
-      }))
-      .filter((a: any) => a.nominal > 0);
+    // Build explicit per-bill partial allocations OR pass paket_id when paying in Termin (Akumulasi) mode
+    const activePaketId =
+      kasirScopeMode === 'TERMIN' && studentTermins.length > 0 ? studentTermins[0].paket_id : undefined;
+    const customAllocations =
+      kasirScopeMode === 'ITEM'
+        ? unpaidBills
+            .filter((b: any) => selectedBillIds.includes(b.id))
+            .map((b: any) => ({
+              tagihan_id: b.id,
+              nominal: Number(billPayMap[b.id] ?? b.sisa_tagihan),
+            }))
+            .filter((a: any) => a.nominal > 0)
+        : [];
 
     setSubmitting(true);
     try {
@@ -365,7 +415,8 @@ export const PaymentPage: React.FC<Props> = ({
           siswa_id: selectedSiswaId,
           tanggal: payDate,
           methods,
-          selected_tagihan_ids: selectedBillIds.length > 0 ? selectedBillIds : undefined,
+          paket_id: activePaketId,
+          selected_tagihan_ids: kasirScopeMode === 'ITEM' && selectedBillIds.length > 0 ? selectedBillIds : undefined,
           custom_allocations: customAllocations.length > 0 ? customAllocations : undefined,
           idempotency_key: `PAY-${selectedSiswaId}-${Date.now()}`,
           catatan: autoNote,
@@ -389,16 +440,28 @@ export const PaymentPage: React.FC<Props> = ({
       setCatatan('');
       setFileId('');
       loadBase();
-      apiFetch(`/siswa/${selectedSiswaId}/detail`).then((d) => {
+      Promise.all([
+        apiFetch(`/siswa/${selectedSiswaId}/detail`),
+        apiFetch(`/paket-cicilan?siswa_id=${selectedSiswaId}&tahun_ajaran_id=${tahunAjaranId}`),
+      ]).then(([d, pk]) => {
         setSiswaDetail(d);
+        const terminRows = Array.isArray(pk) ? pk : [];
+        setStudentTermins(terminRows);
+        const unpaidTermins = terminRows.filter((tm: any) => Number(tm.sisa) > 0);
         const remaining = d.tagihan.filter((t: any) => Number(t.sisa_tagihan) > 0);
-        const nextIds = remaining.length > 0 ? [remaining[0].id] : [];
-        const nextMap: Record<string, number> = {};
-        if (remaining.length > 0) nextMap[remaining[0].id] = Number(remaining[0].sisa_tagihan);
-        const nextSum = remaining.length > 0 ? Number(remaining[0].sisa_tagihan) : 0;
-        setSelectedBillIds(nextIds);
-        setBillPayMap(nextMap);
-        syncAmountsFromTotal(nextSum, Number(d.saldo_tabungan || 0));
+        if (kasirScopeMode === 'TERMIN' && unpaidTermins.length > 0) {
+          setSelectedTerminIds([unpaidTermins[0].id]);
+          syncAmountsFromTotal(Number(unpaidTermins[0].sisa), Number(d.saldo_tabungan || 0));
+        } else {
+          if (kasirScopeMode === 'TERMIN' && unpaidTermins.length === 0) setKasirScopeMode('ITEM');
+          const nextIds = remaining.length > 0 ? [remaining[0].id] : [];
+          const nextMap: Record<string, number> = {};
+          if (remaining.length > 0) nextMap[remaining[0].id] = Number(remaining[0].sisa_tagihan);
+          const nextSum = remaining.length > 0 ? Number(remaining[0].sisa_tagihan) : 0;
+          setSelectedBillIds(nextIds);
+          setBillPayMap(nextMap);
+          syncAmountsFromTotal(nextSum, Number(d.saldo_tabungan || 0));
+        }
       });
     } catch (err: any) {
       onNotify(err.message, true);
@@ -451,6 +514,108 @@ export const PaymentPage: React.FC<Props> = ({
         }
       },
     });
+  }
+
+  async function openEditTrxModal(trx: any) {
+    try {
+      const detail = await apiFetch(`/transaksi/${trx.id}`);
+      const methods = detail.metode_list || [];
+      const tunai = methods.filter((m: any) => m.metode === 'TUNAI').reduce((s: number, m: any) => s + Number(m.nominal || 0), 0);
+      const transfer = methods.filter((m: any) => m.metode === 'TRANSFER').reduce((s: number, m: any) => s + Number(m.nominal || 0), 0);
+      const tabungan = methods.filter((m: any) => m.metode === 'TABUNGAN').reduce((s: number, m: any) => s + Number(m.nominal || 0), 0);
+      const nonZeroCount = [tunai, transfer, tabungan].filter((v) => v > 0).length;
+      const mode: PaymentMethodMode =
+        nonZeroCount > 1 ? 'KOMBINASI' : transfer > 0 ? 'TRANSFER' : tabungan > 0 ? 'TABUNGAN' : 'TUNAI';
+      const tfObj = methods.find((m: any) => m.metode === 'TRANSFER');
+      const allocMap: Record<string, number> = {};
+      for (const a of detail.allocations || []) {
+        allocMap[a.tagihan_id] = (allocMap[a.tagihan_id] || 0) + Number(a.nominal_dialokasikan || 0);
+      }
+      setEditTrxForm({
+        tanggal: detail.transaksi.tanggal,
+        mode,
+        tunai,
+        transfer,
+        tabungan,
+        bank_tujuan: tfObj?.bank_tujuan || bankTujuan,
+        pengirim: tfObj?.pengirim || '',
+        auto_verify_transfer: detail.transaksi.status === 'SUCCESS',
+        catatan: detail.transaksi.catatan || '',
+        alasan_edit: '',
+        allocMap,
+      });
+      setEditTrxModal(detail);
+    } catch (err: any) {
+      onNotify(err.message, true);
+    }
+  }
+
+  async function submitEditTransaction(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editTrxModal) return;
+    if (!editTrxForm.alasan_edit.trim()) {
+      onNotify('Alasan koreksi pembayaran wajib diisi.', true);
+      return;
+    }
+    const methods: any[] = [];
+    if (editTrxForm.mode === 'TUNAI') {
+      if (editTrxForm.tunai > 0) methods.push({ metode: 'TUNAI', nominal: editTrxForm.tunai });
+    } else if (editTrxForm.mode === 'TRANSFER') {
+      if (editTrxForm.transfer > 0) {
+        methods.push({
+          metode: 'TRANSFER',
+          nominal: editTrxForm.transfer,
+          bank_tujuan: editTrxForm.bank_tujuan,
+          pengirim: editTrxForm.pengirim,
+          tanggal_transfer: editTrxForm.tanggal,
+          auto_verify_transfer: editTrxForm.auto_verify_transfer,
+        });
+      }
+    } else if (editTrxForm.mode === 'TABUNGAN') {
+      if (editTrxForm.tabungan > 0) methods.push({ metode: 'TABUNGAN', nominal: editTrxForm.tabungan });
+    } else {
+      if (editTrxForm.tunai > 0) methods.push({ metode: 'TUNAI', nominal: editTrxForm.tunai });
+      if (editTrxForm.transfer > 0) {
+        methods.push({
+          metode: 'TRANSFER',
+          nominal: editTrxForm.transfer,
+          bank_tujuan: editTrxForm.bank_tujuan,
+          pengirim: editTrxForm.pengirim,
+          tanggal_transfer: editTrxForm.tanggal,
+          auto_verify_transfer: editTrxForm.auto_verify_transfer,
+        });
+      }
+      if (editTrxForm.tabungan > 0) methods.push({ metode: 'TABUNGAN', nominal: editTrxForm.tabungan });
+    }
+    if (methods.length === 0) {
+      onNotify('Nominal metode pembayaran harus lebih dari Rp 0.', true);
+      return;
+    }
+    const customAllocations = Object.entries(editTrxForm.allocMap)
+      .filter(([, v]) => Number(v) > 0)
+      .map(([tagihan_id, nominal]) => ({ tagihan_id, nominal: Number(nominal) }));
+
+    setEditTrxBusy(true);
+    try {
+      const res = await apiFetch(`/transaksi/${editTrxModal.transaksi.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          tanggal: editTrxForm.tanggal,
+          methods,
+          custom_allocations: customAllocations.length > 0 ? customAllocations : undefined,
+          catatan: editTrxForm.catatan,
+          alasan_edit: editTrxForm.alasan_edit,
+        }),
+      });
+      onNotify(`Transaksi ${editTrxModal.transaksi.no_transaksi} berhasil dikoreksi! Tagihan, Kas Sekolah, Kwitansi & Audit Log telah disinkronkan.`);
+      setEditTrxModal(null);
+      loadBase();
+      if (res.kwitansi?.id) onOpenReceipt(res.kwitansi.id);
+    } catch (err: any) {
+      onNotify(err.message, true);
+    } finally {
+      setEditTrxBusy(false);
+    }
   }
 
   function handleReverse(trx: any) {
@@ -579,6 +744,107 @@ export const PaymentPage: React.FC<Props> = ({
                   </div>
                 </div>
 
+                {/* Mode Switcher when student has active Termin 1–6 (Akumulasi) */}
+                {studentTermins.length > 0 && (
+                  <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="inline-flex items-center gap-1.5 font-bold text-indigo-950">
+                      <CalendarRange className="w-4 h-4 text-indigo-700" />
+                      Skema Termin Aktif ({studentTermins[0].paket_id} • {studentTermins[0].total_termin} Termin)
+                    </div>
+                    <div className="flex bg-white rounded-lg p-0.5 border border-indigo-200">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setKasirScopeMode('TERMIN');
+                          const unpaidT = studentTermins.filter((tm: any) => Number(tm.sisa) > 0);
+                          if (unpaidT.length > 0) {
+                            setSelectedTerminIds([unpaidT[0].id]);
+                            syncAmountsFromTotal(Number(unpaidT[0].sisa));
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${kasirScopeMode === 'TERMIN' ? 'bg-indigo-700 text-white' : 'text-indigo-800'}`}
+                      >
+                        Bayar Per Termin
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setKasirScopeMode('ITEM');
+                          if (unpaidBills.length > 0) {
+                            setSelectedBillIds([unpaidBills[0].id]);
+                            setBillPayMap({ [unpaidBills[0].id]: Number(unpaidBills[0].sisa_tagihan) });
+                            syncAmountsFromTotal(Number(unpaidBills[0].sisa_tagihan));
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer ${kasirScopeMode === 'ITEM' ? 'bg-emerald-700 text-white' : 'text-slate-700'}`}
+                      >
+                        Bayar Per Item Tagihan
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {kasirScopeMode === 'TERMIN' && studentTermins.length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="text-[11px] text-indigo-900 bg-indigo-50/50 border border-indigo-100 rounded-xl px-3 py-2">
+                      Ceklis 1 atau beberapa termin di bawah. Dana pembayaran termin otomatis dialokasikan ke komponen tagihan (<strong>Uang Pangkal/Daftar Ulang → Bangunan → SPP berurutan</strong>).
+                    </div>
+                    <div className="border border-slate-200 rounded-xl overflow-hidden">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 text-slate-600">
+                          <tr>
+                            <th className="w-10 px-3 py-2 text-center">Pilih</th>
+                            <th className="text-left px-3 py-2">Termin</th>
+                            <th className="text-left px-3 py-2">Jatuh Tempo</th>
+                            <th className="text-right px-3 py-2">Nominal</th>
+                            <th className="text-right px-3 py-2">Sisa</th>
+                            <th className="text-center px-3 py-2">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {studentTermins.map((tm: any) => {
+                            const sisa = Number(tm.sisa || 0);
+                            const isPaid = sisa <= 0;
+                            const checked = selectedTerminIds.includes(tm.id);
+                            return (
+                              <tr
+                                key={tm.id}
+                                onClick={() => {
+                                  if (isPaid) return;
+                                  const next = checked
+                                    ? selectedTerminIds.filter((id) => id !== tm.id)
+                                    : [...selectedTerminIds, tm.id];
+                                  setSelectedTerminIds(next);
+                                  const sum = studentTermins
+                                    .filter((x: any) => next.includes(x.id))
+                                    .reduce((s: number, x: any) => s + Number(x.sisa || 0), 0);
+                                  syncAmountsFromTotal(sum);
+                                }}
+                                className={isPaid ? 'bg-emerald-50/40 text-slate-400' : checked ? 'bg-indigo-50 cursor-pointer' : 'hover:bg-slate-50 cursor-pointer'}
+                              >
+                                <td className="px-3 py-2.5 text-center">
+                                  <input type="checkbox" disabled={isPaid} checked={checked} onChange={() => {}} className="accent-indigo-700" />
+                                </td>
+                                <td className="px-3 py-2.5 font-bold text-slate-900">
+                                  Termin {tm.termin_ke} / {tm.total_termin}
+                                </td>
+                                <td className="px-3 py-2.5 font-mono-num text-slate-600">{formatDate(tm.jatuh_tempo)}</td>
+                                <td className="px-3 py-2.5 text-right font-mono-num">{formatRp(tm.nominal)}</td>
+                                <td className="px-3 py-2.5 text-right font-mono-num font-bold text-amber-700">{formatRp(sisa)}</td>
+                                <td className="px-3 py-2.5 text-center">
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${tm.status === 'LUNAS' ? 'bg-emerald-100 text-emerald-800' : tm.status === 'SEBAGIAN' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'}`}>
+                                    {tm.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : (
+                  <>
                 {/* Quick Selection Bar */}
                 {unpaidBills.length > 0 && (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -697,6 +963,8 @@ export const PaymentPage: React.FC<Props> = ({
                     </tbody>
                   </table>
                 </div>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -1162,6 +1430,11 @@ export const PaymentPage: React.FC<Props> = ({
                               </button>
                             </>
                           )}
+                          {!tr.is_reversal && tr.status !== 'REVERSED' && hasPerm(user, 'transaksi:edit') && !isArchived && (
+                            <button onClick={() => openEditTrxModal(tr)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 font-bold cursor-pointer">
+                              <Pencil className="w-3 h-3" /> Edit
+                            </button>
+                          )}
                           {tr.kwitansi_id && (
                             <button onClick={() => onOpenReceipt(tr.kwitansi_id)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold cursor-pointer">
                               <Printer className="w-3 h-3" /> Kwitansi
@@ -1288,6 +1561,210 @@ export const PaymentPage: React.FC<Props> = ({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* Edit Pembayaran Siswa Modal */}
+      {editTrxModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4 animate-backdrop">
+          <form onSubmit={submitEditTransaction} className="bg-white rounded-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl animate-modal-enter text-xs">
+            <div className="px-5 py-3.5 bg-emerald-950 text-white flex items-center justify-between">
+              <div>
+                <h3 className="font-extrabold text-sm">Edit Pembayaran Siswa — {editTrxModal.transaksi.no_transaksi}</h3>
+                <p className="text-[11px] text-emerald-200">
+                  {editTrxModal.transaksi.siswa_nama} ({editTrxModal.transaksi.unit_kode} • {editTrxModal.transaksi.nama_kelas || '-'}) • Saldo Tabungan: {formatRp(editTrxModal.saldo_tabungan || 0)}
+                </p>
+              </div>
+              <button type="button" onClick={() => setEditTrxModal(null)} className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Tanggal Pembayaran</label>
+                  <input type="date" value={editTrxForm.tanggal} onChange={(e) => setEditTrxForm({ ...editTrxForm, tanggal: e.target.value })} required className="w-full px-3 py-2 rounded-xl border border-slate-200" />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Metode Pembayaran</label>
+                  <select
+                    value={editTrxForm.mode}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as PaymentMethodMode;
+                      const currentTotal =
+                        (editTrxForm.mode === 'TUNAI'
+                          ? editTrxForm.tunai
+                          : editTrxForm.mode === 'TRANSFER'
+                          ? editTrxForm.transfer
+                          : editTrxForm.mode === 'TABUNGAN'
+                          ? editTrxForm.tabungan
+                          : editTrxForm.tunai + editTrxForm.transfer + editTrxForm.tabungan) || Number(editTrxModal.transaksi.total_bayar);
+                      setEditTrxForm({
+                        ...editTrxForm,
+                        mode: nextMode,
+                        tunai: nextMode === 'TUNAI' ? currentTotal : nextMode === 'KOMBINASI' ? editTrxForm.tunai : 0,
+                        transfer: nextMode === 'TRANSFER' ? currentTotal : nextMode === 'KOMBINASI' ? editTrxForm.transfer : 0,
+                        tabungan: nextMode === 'TABUNGAN' ? currentTotal : nextMode === 'KOMBINASI' ? editTrxForm.tabungan : 0,
+                      });
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-500 bg-emerald-50/40 font-bold text-emerald-950"
+                  >
+                    <option value="TUNAI">Tunai (Cash)</option>
+                    <option value="TRANSFER">Transfer Bank</option>
+                    <option value="TABUNGAN">Potong Tabungan Siswa</option>
+                    <option value="KOMBINASI">Kombinasi (Campuran)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Method Amounts */}
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                {editTrxForm.mode === 'TUNAI' && (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Nominal Pembayaran Tunai (Rp)</label>
+                    <RupiahInput value={editTrxForm.tunai} onChange={(v) => setEditTrxForm({ ...editTrxForm, tunai: v })} />
+                  </div>
+                )}
+                {editTrxForm.mode === 'TRANSFER' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">Nominal Transfer (Rp)</label>
+                      <RupiahInput value={editTrxForm.transfer} onChange={(v) => setEditTrxForm({ ...editTrxForm, transfer: v })} />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Bank Tujuan</label>
+                      <input value={editTrxForm.bank_tujuan} onChange={(e) => setEditTrxForm({ ...editTrxForm, bank_tujuan: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white" />
+                    </div>
+                    <div className="sm:col-span-2 flex items-center justify-between gap-2">
+                      <input value={editTrxForm.pengirim} onChange={(e) => setEditTrxForm({ ...editTrxForm, pengirim: e.target.value })} placeholder="Nama pengirim di rekening" className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-white" />
+                      <label className="flex items-center gap-1.5 font-semibold text-slate-700 shrink-0">
+                        <input type="checkbox" checked={editTrxForm.auto_verify_transfer} onChange={(e) => setEditTrxForm({ ...editTrxForm, auto_verify_transfer: e.target.checked })} />
+                        Terverifikasi (SUCCESS)
+                      </label>
+                    </div>
+                  </div>
+                )}
+                {editTrxForm.mode === 'TABUNGAN' && (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Nominal Potong Tabungan (Rp)</label>
+                    <RupiahInput value={editTrxForm.tabungan} onChange={(v) => setEditTrxForm({ ...editTrxForm, tabungan: v })} />
+                  </div>
+                )}
+                {editTrxForm.mode === 'KOMBINASI' && (
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Tunai</label>
+                      <RupiahInput value={editTrxForm.tunai} onChange={(v) => setEditTrxForm({ ...editTrxForm, tunai: v })} />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Transfer</label>
+                      <RupiahInput value={editTrxForm.transfer} onChange={(v) => setEditTrxForm({ ...editTrxForm, transfer: v })} />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-600 mb-1">Tabungan</label>
+                      <RupiahInput value={editTrxForm.tabungan} onChange={(v) => setEditTrxForm({ ...editTrxForm, tabungan: v })} />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Per-bill Allocation Editor */}
+              {(() => {
+                const oldAllocByBill: Record<string, number> = {};
+                for (const a of editTrxModal.allocations || []) {
+                  oldAllocByBill[a.tagihan_id] = (oldAllocByBill[a.tagihan_id] || 0) + Number(a.nominal_dialokasikan || 0);
+                }
+                const editableBills = (editTrxModal.student_bills || []).filter(
+                  (b: any) => Number(b.sisa_tagihan) > 0 || (oldAllocByBill[b.id] || 0) > 0
+                );
+                const sumAlloc = Object.values(editTrxForm.allocMap).reduce((s, v) => s + Number(v || 0), 0);
+                return (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800">Penyesuaian Alokasi Tagihan (Total Alokasi: <span className="font-mono-num text-emerald-700">{formatRp(sumAlloc)}</span>)</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editTrxForm.mode === 'TUNAI') setEditTrxForm({ ...editTrxForm, tunai: sumAlloc });
+                          else if (editTrxForm.mode === 'TRANSFER') setEditTrxForm({ ...editTrxForm, transfer: sumAlloc });
+                          else if (editTrxForm.mode === 'TABUNGAN') setEditTrxForm({ ...editTrxForm, tabungan: sumAlloc });
+                        }}
+                        className="text-[11px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        Samakan Nominal Metode ke {formatRp(sumAlloc)}
+                      </button>
+                    </div>
+                    <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-xl">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 text-slate-600 sticky top-0">
+                          <tr>
+                            <th className="text-left px-3 py-2">Komponen Tagihan</th>
+                            <th className="text-right px-3 py-2">Maks Tersedia</th>
+                            <th className="text-right px-3 py-2 w-40">Nominal Dialokasikan</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {editableBills.map((b: any) => {
+                            const maxAvail = Number(b.sisa_tagihan || 0) + (oldAllocByBill[b.id] || 0);
+                            const val = Number(editTrxForm.allocMap[b.id] || 0);
+                            return (
+                              <tr key={b.id}>
+                                <td className="px-3 py-2">
+                                  <div className="font-semibold text-slate-900">{b.periode_label}</div>
+                                  <div className="text-[10px] text-slate-500">{b.jenis_nama}</div>
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono-num text-slate-600">{formatRp(maxAvail)}</td>
+                                <td className="px-3 py-1.5 text-right">
+                                  <RupiahInput
+                                    value={val}
+                                    onChange={(v) => {
+                                      const clamped = Math.max(0, Math.min(maxAvail, v));
+                                      setEditTrxForm({
+                                        ...editTrxForm,
+                                        allocMap: { ...editTrxForm.allocMap, [b.id]: clamped },
+                                      });
+                                    }}
+                                  />
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Catatan Transaksi</label>
+                  <input value={editTrxForm.catatan} onChange={(e) => setEditTrxForm({ ...editTrxForm, catatan: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-slate-200" />
+                </div>
+                <div>
+                  <label className="block font-bold text-rose-800 mb-1">Alasan Koreksi / Edit (Wajib untuk Audit Log) *</label>
+                  <input
+                    value={editTrxForm.alasan_edit}
+                    onChange={(e) => setEditTrxForm({ ...editTrxForm, alasan_edit: e.target.value })}
+                    required
+                    placeholder="Contoh: Salah input nominal / metode seharusnya Transfer"
+                    className="w-full px-3 py-2 rounded-xl border border-rose-300 bg-rose-50/40"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                Otomatis menyinkronkan Tagihan, Kas Sekolah, Tabungan, Kwitansi PDF &amp; Audit Log.
+              </span>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setEditTrxModal(null)} className="px-4 py-2 rounded-xl border border-slate-200 bg-white font-semibold cursor-pointer">Batal</button>
+                <button type="submit" disabled={editTrxBusy} className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer disabled:opacity-50">
+                  {editTrxBusy ? 'Menyimpan...' : 'Simpan Koreksi Pembayaran'}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 
