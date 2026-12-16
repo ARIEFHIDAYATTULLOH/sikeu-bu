@@ -812,8 +812,8 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
 
       {/* Student Detail Modal (Riwayat Kelas & Keuangan) */}
       {studentDetail && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4 animate-backdrop">
+          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col overflow-hidden shadow-2xl animate-modal-enter">
             <div className="px-5 py-4 bg-emerald-900 text-white flex items-center justify-between">
               <div>
                 <h3 className="font-extrabold text-sm">{studentDetail.siswa.nama_lengkap}</h3>
@@ -869,8 +869,8 @@ export const MasterDataPage: React.FC<Props> = ({ user, tahunAjaranId, isArchive
 
       {/* Class Transfer Modal */}
       {transferModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <form onSubmit={submitClassTransfer} className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4 animate-backdrop">
+          <form onSubmit={submitClassTransfer} className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl animate-modal-enter">
             <h3 className="font-extrabold text-sm text-slate-900">Pindah Kelas Siswa (Riwayat Terjaga)</h3>
             <p className="text-xs text-slate-500">
               Memindahkan <strong>{transferModal.nama_lengkap}</strong> akan menutup keanggotaan kelas lama tanpa menghapus riwayat dan transaksi sebelumnya.

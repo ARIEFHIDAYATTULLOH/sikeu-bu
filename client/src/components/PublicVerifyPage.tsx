@@ -16,20 +16,23 @@ export const PublicVerifyPage: React.FC<{ token: string }> = ({ token }) => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-emerald-950 via-emerald-900 to-slate-900 flex items-center justify-center p-4">
-      <div className="max-w-lg w-full bg-white rounded-2xl shadow-2xl overflow-hidden">
-        <div className="bg-emerald-900 text-white px-6 py-5 flex items-center gap-3">
-          <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center font-extrabold text-lg">
-            BU
+      <div className="max-w-lg w-full bg-white rounded-2xl shadow-2xl overflow-hidden animate-modal-enter">
+        <div className="bg-emerald-900 text-white px-6 py-5 flex items-center gap-3.5">
+          <div className="w-13 h-13 rounded-xl bg-white p-1.5 flex items-center justify-center shadow-md shrink-0">
+            <img src="/logo-bu.png" alt="Logo Bustanul Ulum" className="w-full h-full object-contain" />
           </div>
           <div>
             <div className="text-xs uppercase tracking-wider text-emerald-200 font-semibold">Verifikasi Resmi SIKEU-BU</div>
-            <h1 className="font-extrabold text-base">Yayasan Keluarga Muslim</h1>
+            <h1 className="font-extrabold text-base">Yayasan Keluarga Muslim (Bustanul Ulum)</h1>
           </div>
         </div>
 
         <div className="p-6">
           {loading ? (
-            <div className="text-center py-10 text-sm text-slate-500">Memeriksa keaslian kwitansi...</div>
+            <div className="space-y-3 py-4">
+              <div className="h-16 rounded-xl shimmer-box" />
+              <div className="h-36 rounded-xl shimmer-box" />
+            </div>
           ) : data?.valid ? (
             <div className="space-y-4">
               <div className="flex items-center gap-3 p-4 rounded-xl bg-emerald-50 border border-emerald-200">

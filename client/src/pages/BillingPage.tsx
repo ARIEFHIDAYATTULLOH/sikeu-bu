@@ -450,8 +450,8 @@ export const BillingPage: React.FC<Props> = ({ user, tahunAjaranId, isArchived, 
 
       {/* Edit Tarif Modal */}
       {editTarifModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <form onSubmit={submitEditTarif} className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 text-xs shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4 animate-backdrop">
+          <form onSubmit={submitEditTarif} className="bg-white rounded-2xl max-w-md w-full p-5 space-y-3 text-xs shadow-2xl animate-modal-enter">
             <h3 className="font-extrabold text-sm">Ubah Tarif ({editTarifModal.unit_kode} • {editTarifModal.jenis_nama})</h3>
             <div>
               <label className="block font-semibold text-slate-600 mb-1">Nominal Baru (Rp)</label>
@@ -475,8 +475,8 @@ export const BillingPage: React.FC<Props> = ({ user, tahunAjaranId, isArchived, 
 
       {/* Riwayat Tarif Modal */}
       {riwayatTarif && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-3 text-xs shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4 animate-backdrop">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-3 text-xs shadow-2xl animate-modal-enter">
             <h3 className="font-extrabold text-sm">Riwayat Perubahan Tarif (PRD §14.3)</h3>
             {riwayatTarif.length === 0 ? (
               <p className="text-slate-500 py-4 text-center">Belum ada riwayat perubahan untuk tarif ini.</p>

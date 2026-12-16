@@ -28,7 +28,154 @@
   background: rgba(100, 116, 139, 0.7);
 }
 
-/* PRD §23.3: F4 Print Layout (215mm x 330mm) with 2 copies (Orang Tua & ARSIP) */
+/* ============================================================================
+   MODERN MOTION, SHIMMER & KPI INTERACTION SYSTEM
+   ============================================================================ */
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes backdropFade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+@keyframes toastSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes shimmerSweep {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes progressGrow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.animate-page-enter {
+  animation: pageEnter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-backdrop {
+  animation: backdropFade 200ms ease-out both;
+}
+
+.animate-modal-enter {
+  animation: modalEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-drawer-enter {
+  animation: drawerSlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-toast-enter {
+  animation: toastSlideUp 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.shimmer-box {
+  background: linear-gradient(
+    90deg,
+    #f1f5f9 25%,
+    #e2e8f0 37%,
+    #f1f5f9 63%
+  );
+  background-size: 400% 100%;
+  animation: shimmerSweep 1.4s ease-in-out infinite;
+}
+
+.kpi-card {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease;
+}
+.kpi-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 14px 28px -12px rgba(6, 78, 59, 0.18), 0 4px 10px -4px rgba(15, 23, 42, 0.08);
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.progress-fill {
+  transform-origin: left center;
+  animation: progressGrow 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: width 500ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Respect user reduced-motion accessibility preferences */
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-enter,
+  .animate-backdrop,
+  .animate-modal-enter,
+  .animate-drawer-enter,
+  .animate-toast-enter,
+  .progress-fill,
+  .shimmer-box {
+    animation: none !important;
+  }
+  .kpi-card,
+  .kpi-card:hover {
+    transition: none !important;
+    transform: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* PRD §23.3: F4 Print Layout (215mm x 330mm) with 2 copies (Orang Tua & ARSIP)
+   + Official Financial Report Print Support */
 @media print {
   @page {
     size: 215mm 330mm;
@@ -38,10 +185,13 @@
     visibility: hidden !important;
   }
   #receipt-print-area,
-  #receipt-print-area * {
+  #receipt-print-area *,
+  #report-print-area,
+  #report-print-area * {
     visibility: visible !important;
   }
-  #receipt-print-area {
+  #receipt-print-area,
+  #report-print-area {
     position: fixed !important;
     inset: 0 !important;
     width: 100% !important;

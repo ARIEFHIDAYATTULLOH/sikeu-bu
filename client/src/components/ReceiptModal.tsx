@@ -54,8 +54,8 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, onClose }) => {
         {/* Header Kop */}
         <div className="flex items-start justify-between border-b-2 border-emerald-900 pb-3 mb-3">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-emerald-900 text-white flex items-center justify-center font-extrabold text-lg shrink-0">
-              BU
+            <div className="w-14 h-14 rounded-xl bg-white border border-emerald-200 p-1.5 flex items-center justify-center shrink-0">
+              <img src="/logo-bu.png" alt="Logo Bustanul Ulum" className="w-full h-full object-contain" />
             </div>
             <div>
               <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
@@ -180,8 +180,8 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, onClose }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-slate-100 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto animate-backdrop">
+      <div className="bg-slate-100 rounded-2xl max-w-4xl w-full max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-modal-enter">
         <div className="no-print flex items-center justify-between px-5 py-3.5 bg-white border-b border-slate-200">
           <div className="flex items-center gap-2.5">
             <QrCode className="w-5 h-5 text-emerald-700" />
@@ -215,7 +215,12 @@ export const ReceiptModal: React.FC<Props> = ({ kwitansiId, onClose }) => {
         </div>
 
         <div className="p-5 overflow-y-auto flex-1">
-          {loading && <div className="text-center py-12 text-sm text-slate-500">Memuat kwitansi & QR verifikasi...</div>}
+          {loading && (
+            <div className="space-y-4">
+              <div className="h-56 rounded-xl shimmer-box" />
+              <div className="h-56 rounded-xl shimmer-box" />
+            </div>
+          )}
           {error && (
             <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
               <AlertTriangle className="w-4 h-4" /> {error}

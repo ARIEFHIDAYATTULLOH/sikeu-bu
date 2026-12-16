@@ -100,8 +100,20 @@ export function App() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm font-semibold text-slate-500">
-        Memuat SIKEU-BU...
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-950 via-emerald-900 to-slate-950 p-6">
+        <div className="animate-modal-enter bg-white/95 backdrop-blur-md rounded-3xl p-8 max-w-sm w-full text-center shadow-2xl border border-white/20 space-y-5">
+          <div className="mx-auto w-24 h-24 rounded-2xl bg-emerald-50 border border-emerald-200/80 p-3 flex items-center justify-center shadow-inner">
+            <img src="/logo-bu.png" alt="Logo Bustanul Ulum" className="w-full h-full object-contain" />
+          </div>
+          <div>
+            <div className="text-xs font-extrabold uppercase tracking-[0.2em] text-emerald-700">SIKEU-BU v1.2</div>
+            <h1 className="text-lg font-extrabold text-slate-900 mt-1">Yayasan Keluarga Muslim</h1>
+            <p className="text-xs text-slate-500 mt-0.5">Memuat sesi &amp; data keuangan...</p>
+          </div>
+          <div className="h-2 w-full rounded-full overflow-hidden bg-slate-100">
+            <div className="h-full w-full shimmer-box rounded-full" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -135,13 +147,13 @@ export function App() {
   const SidebarContent = () => (
     <div className="h-full flex flex-col bg-emerald-950 text-white">
       {/* Brand */}
-      <div className="px-5 py-5 border-b border-white/10 flex items-center gap-3 shrink-0">
-        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-600 text-emerald-950 font-black text-base flex items-center justify-center shadow-md">
-          BU
+      <div className="px-5 py-4 border-b border-white/10 flex items-center gap-3 shrink-0">
+        <div className="w-11 h-11 rounded-xl bg-white p-1.5 flex items-center justify-center shadow-md ring-2 ring-emerald-400/40 shrink-0">
+          <img src="/logo-bu.png" alt="Logo Bustanul Ulum" className="w-full h-full object-contain" />
         </div>
         <div className="min-w-0">
           <div className="font-extrabold text-sm tracking-tight truncate">SIKEU-BU</div>
-          <div className="text-[10px] text-emerald-300/80 truncate">Yayasan Keluarga Muslim</div>
+          <div className="text-[10px] text-emerald-300/85 truncate">Yayasan Keluarga Muslim</div>
         </div>
       </div>
 
@@ -191,10 +203,10 @@ export function App() {
       {/* Mobile Sidebar Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-64 h-full relative z-10">
+          <div className="w-64 h-full relative z-10 animate-drawer-enter shadow-2xl">
             <SidebarContent />
           </div>
-          <div className="flex-1 bg-slate-900/60" onClick={() => setMobileMenuOpen(false)} />
+          <div className="flex-1 bg-slate-900/60 backdrop-blur-[2px] animate-backdrop" onClick={() => setMobileMenuOpen(false)} />
         </div>
       )}
 
@@ -261,7 +273,7 @@ export function App() {
 
         {/* Toast Notification */}
         {toast && (
-          <div className="fixed bottom-5 right-5 z-50 max-w-md">
+          <div className="fixed bottom-5 right-5 z-50 max-w-md animate-toast-enter">
             <div
               className={`px-4 py-3 rounded-xl shadow-xl border text-xs font-semibold flex items-center gap-2.5 ${
                 toast.isErr
@@ -277,6 +289,7 @@ export function App() {
 
         {/* Main Content Canvas */}
         <main className="flex-1 p-4 lg:p-7 max-w-[1440px] w-full mx-auto">
+          <div key={`${activeTab}-${selectedYearId}`} className="animate-page-enter">
           {activeTab === 'dashboard' && (
             <DashboardPage tahunAjaranId={selectedYearId} units={units} onNavigate={setActiveTab} />
           )}
@@ -330,6 +343,7 @@ export function App() {
               onRefreshYears={() => apiFetch('/tahun-ajaran').then(setYears)}
             />
           )}
+          </div>
         </main>
       </div>
 

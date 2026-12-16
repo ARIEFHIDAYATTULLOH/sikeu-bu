@@ -62,14 +62,15 @@ export const LoginPage: React.FC<{ onLoggedIn: (user: any, expiresAt: string) =>
         <div className="absolute -right-24 -top-24 w-96 h-96 rounded-full bg-emerald-500/10 blur-3xl pointer-events-none" />
         <div className="absolute -left-24 -bottom-24 w-96 h-96 rounded-full bg-amber-400/10 blur-3xl pointer-events-none" />
 
-        <div className="relative z-10">
-          <div className="inline-flex items-center gap-3 mb-8">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-emerald-400 to-emerald-600 text-emerald-950 font-black text-xl flex items-center justify-center shadow-lg">
-              BU
+        <div className="relative z-10 animate-page-enter">
+          <div className="inline-flex items-center gap-3.5 mb-8">
+            <div className="w-16 h-16 rounded-2xl bg-white p-2 flex items-center justify-center shadow-xl ring-4 ring-emerald-400/25 shrink-0">
+              <img src="/logo-bu.png" alt="Logo Resmi Bustanul Ulum" className="w-full h-full object-contain" />
             </div>
             <div>
               <div className="text-xs uppercase tracking-[0.2em] text-emerald-300 font-bold">SIKEU-BU v1.2</div>
-              <div className="text-lg font-extrabold tracking-tight">Yayasan Keluarga Muslim</div>
+              <div className="text-xl font-extrabold tracking-tight">Yayasan Keluarga Muslim</div>
+              <div className="text-[11px] text-emerald-200/80 font-medium">Bustanul Ulum • Lampung Tengah</div>
             </div>
           </div>
 
@@ -108,11 +109,16 @@ export const LoginPage: React.FC<{ onLoggedIn: (user: any, expiresAt: string) =>
 
       {/* Right Login Card */}
       <div className="flex-1 bg-slate-50 flex items-center justify-center p-6 lg:p-12">
-        <div className="w-full max-w-md space-y-6">
+        <div className="w-full max-w-md space-y-6 animate-page-enter">
           <div className="bg-white rounded-2xl shadow-xl shadow-slate-200/60 border border-slate-200/80 p-7">
-            <div className="mb-6">
-              <h2 className="text-xl font-extrabold text-slate-900">Masuk ke SIKEU-BU</h2>
-              <p className="text-xs text-slate-500 mt-1">Pilih metode autentikasi kombinasi (PRD §5.1).</p>
+            <div className="mb-6 flex items-center gap-3">
+              <div className="w-11 h-11 rounded-xl bg-emerald-50 border border-emerald-200/70 p-1.5 flex items-center justify-center shrink-0">
+                <img src="/logo-bu.png" alt="Logo Bustanul Ulum" className="w-full h-full object-contain" />
+              </div>
+              <div>
+                <h2 className="text-xl font-extrabold text-slate-900 leading-tight">Masuk ke SIKEU-BU</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Autentikasi kombinasi Yayasan Keluarga Muslim.</p>
+              </div>
             </div>
 
             {/* Auth method tabs */}

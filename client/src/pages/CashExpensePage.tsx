@@ -96,15 +96,15 @@ export const CashExpensePage: React.FC<Props> = ({ user, tahunAjaranId, units, i
     <div className="space-y-5">
       {/* Kas Sekolah Summary Banner */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-emerald-900 text-white p-5 rounded-2xl">
+        <div className="kpi-card bg-emerald-900 text-white p-5 rounded-2xl border border-emerald-700/40">
           <div className="text-xs text-emerald-200 font-semibold">SALDO BUKU KAS TUNGGAL — KAS SEKOLAH</div>
           <div className="font-mono-num text-2xl font-extrabold mt-1">{formatRp(kasData.summary.saldo_kas)}</div>
         </div>
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80">
+        <div className="kpi-card bg-white p-5 rounded-2xl border border-slate-200/80">
           <div className="text-xs text-slate-500 font-semibold">TOTAL PENERIMAAN KAS (TANPA TABUNGAN)</div>
           <div className="font-mono-num text-xl font-extrabold text-emerald-700 mt-1">{formatRp(kasData.summary.total_penerimaan)}</div>
         </div>
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80">
+        <div className="kpi-card bg-white p-5 rounded-2xl border border-slate-200/80">
           <div className="text-xs text-slate-500 font-semibold">TOTAL PENGELUARAN DISETUJUI</div>
           <div className="font-mono-num text-xl font-extrabold text-rose-700 mt-1">{formatRp(kasData.summary.total_pengeluaran)}</div>
         </div>

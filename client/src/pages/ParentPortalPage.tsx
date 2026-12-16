@@ -12,7 +12,14 @@ export const ParentPortalPage: React.FC<{ onOpenReceipt: (kwitansiId: string) =>
       .finally(() => setLoading(false));
   }, []);
 
-  if (loading) return <div className="py-12 text-center text-sm text-slate-500">Memuat Portal Orang Tua...</div>;
+  if (loading) {
+    return (
+      <div className="space-y-5">
+        <div className="h-32 rounded-2xl shimmer-box" />
+        <div className="h-72 rounded-2xl shimmer-box" />
+      </div>
+    );
+  }
   if (!data?.orang_tua) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-600">
@@ -24,17 +31,26 @@ export const ParentPortalPage: React.FC<{ onOpenReceipt: (kwitansiId: string) =>
   return (
     <div className="space-y-6">
       {/* Welcome Banner */}
-      <div className="bg-gradient-to-r from-emerald-900 to-teal-800 text-white p-6 rounded-2xl shadow-sm">
-        <div className="text-xs uppercase tracking-wider text-emerald-200 font-bold">Portal Orang Tua / Wali — SIKEU-BU</div>
-        <h2 className="text-2xl font-extrabold mt-1">Assalamu&apos;alaikum, {data.orang_tua.nama_lengkap}</h2>
-        <p className="text-xs text-emerald-100/85 mt-1">
-          Terhubung dengan <strong>{data.anak.length} anak</strong> (termasuk riwayat alumni). Anda hanya dapat melihat informasi keuangan putra/putri Anda sendiri.
-        </p>
+      <div className="bg-gradient-to-r from-emerald-900 to-teal-800 text-white p-6 rounded-2xl shadow-sm flex items-center gap-4">
+        <div className="w-16 h-16 rounded-2xl bg-white p-1.5 flex items-center justify-center shadow-lg shrink-0">
+          <img src="/logo-bu.png" alt="Logo Bustanul Ulum" className="w-full h-full object-contain" />
+        </div>
+        <div>
+          <div className="text-xs uppercase tracking-wider text-emerald-200 font-bold">Portal Orang Tua / Wali — SIKEU-BU</div>
+          <h2 className="text-xl sm:text-2xl font-extrabold mt-0.5">Assalamu&apos;alaikum, {data.orang_tua.nama_lengkap}</h2>
+          <p className="text-xs text-emerald-100/85 mt-1">
+            Terhubung dengan <strong>{data.anak.length} anak</strong> (termasuk riwayat alumni). Anda hanya dapat melihat informasi keuangan putra/putri Anda sendiri.
+          </p>
+        </div>
       </div>
 
       {/* Each Linked Child Card */}
-      {data.anak.map((child: any) => (
-        <div key={child.id} className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
+      {data.anak.map((child: any) => {
+        const totTagihan = (child.tagihan || []).reduce((s: number, t: any) => s + Number(t.nominal_tagihan || 0), 0);
+        const totTerbayar = (child.tagihan || []).reduce((s: number, t: any) => s + Number(t.nominal_terbayar || 0), 0);
+        const childPct = totTagihan > 0 ? Math.min(100, Math.round((totTerbayar / totTagihan) * 100)) : 100;
+        return (
+        <div key={child.id} className="kpi-card bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
           <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center">
@@ -62,6 +78,22 @@ export const ParentPortalPage: React.FC<{ onOpenReceipt: (kwitansiId: string) =>
                 <div className="text-[10px] font-bold text-teal-700 flex items-center gap-1"><PiggyBank className="w-3 h-3" /> Saldo Tabungan</div>
                 <div className="font-mono-num font-extrabold text-sm text-teal-900">{formatRp(child.saldo_tabungan)}</div>
               </div>
+            </div>
+          </div>
+
+          {/* Indikator Progres Pelunasan Anak */}
+          <div className="px-6 py-3 bg-white border-b border-slate-100">
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="font-semibold text-slate-600">
+                Progres Pelunasan Tagihan ({formatRp(totTerbayar)} / {formatRp(totTagihan)})
+              </span>
+              <span className="font-mono-num font-extrabold text-emerald-700">{childPct}% Lunas</span>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+              <div
+                className="progress-fill h-full rounded-full bg-gradient-to-r from-emerald-600 to-teal-400"
+                style={{ width: `${childPct}%` }}
+              />
             </div>
           </div>
 
@@ -133,7 +165,8 @@ export const ParentPortalPage: React.FC<{ onOpenReceipt: (kwitansiId: string) =>
             </div>
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 };

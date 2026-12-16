@@ -38,15 +38,25 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
 
   if (loading || !data) {
     return (
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 animate-pulse">
-        {[1, 2, 3, 4].map((i) => (
-          <div key={i} className="h-28 bg-white rounded-2xl border border-slate-200" />
-        ))}
+      <div className="space-y-5">
+        <div className="h-20 rounded-2xl shimmer-box border border-slate-200/70" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-32 rounded-2xl shimmer-box border border-slate-200/70" />
+          ))}
+        </div>
+        <div className="h-24 rounded-2xl shimmer-box border border-slate-200/70" />
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="h-72 rounded-2xl shimmer-box border border-slate-200/70" />
+          <div className="h-72 rounded-2xl shimmer-box border border-slate-200/70" />
+        </div>
       </div>
     );
   }
 
   const { kpi, pending_transfers, pending_expenses, recent_transactions, unit_summary, monthly_chart } = data;
+  const totalKewajiban = Number(kpi.kewajiban_dialokasikan || 0) + Number(kpi.total_piutang || 0);
+  const pctPelunasan = totalKewajiban > 0 ? Math.min(100, Math.round((Number(kpi.kewajiban_dialokasikan || 0) / totalKewajiban) * 100)) : 100;
 
   return (
     <div className="space-y-6">
@@ -77,7 +87,7 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
 
       {/* Primary KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-gradient-to-br from-emerald-900 to-emerald-800 text-white p-5 rounded-2xl shadow-sm">
+        <div className="kpi-card bg-gradient-to-br from-emerald-900 to-emerald-800 text-white p-5 rounded-2xl shadow-sm border border-emerald-700/40">
           <div className="flex items-center justify-between text-emerald-200 text-xs font-semibold mb-2">
             <span>SALDO KAS SEKOLAH</span>
             <Wallet className="w-5 h-5 text-emerald-300" />
@@ -88,7 +98,7 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+        <div className="kpi-card bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between text-slate-500 text-xs font-semibold mb-2">
             <span>TOTAL PIUTANG / TUNGGAKAN</span>
             <AlertCircle className="w-5 h-5 text-amber-500" />
@@ -99,7 +109,7 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+        <div className="kpi-card bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between text-slate-500 text-xs font-semibold mb-2">
             <span>TOTAL TABUNGAN SISWA</span>
             <PiggyBank className="w-5 h-5 text-teal-600" />
@@ -110,7 +120,7 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+        <div className="kpi-card bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
           <div className="flex items-center justify-between text-slate-500 text-xs font-semibold mb-2">
             <span>PENGELUARAN DISETUJUI</span>
             <TrendingDown className="w-5 h-5 text-rose-500" />
@@ -122,28 +132,56 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
         </div>
       </div>
 
+      {/* Indikator Progres Pelunasan Yayasan */}
+      <div className="kpi-card bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">Indikator Progres Pelunasan Kewajiban Pendidikan</h3>
+            <p className="text-xs text-slate-500">
+              Terbayar / Dialokasikan <strong className="font-mono-num text-emerald-700">{formatRp(kpi.kewajiban_dialokasikan)}</strong> dari total kewajiban{' '}
+              <strong className="font-mono-num text-slate-800">{formatRp(totalKewajiban)}</strong>
+            </p>
+          </div>
+          <div className="text-right">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono-num font-extrabold text-sm">
+              {pctPelunasan}% Lunas
+            </span>
+          </div>
+        </div>
+        <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden border border-slate-200/70">
+          <div
+            className="progress-fill h-full rounded-full bg-gradient-to-r from-emerald-600 via-emerald-500 to-teal-400"
+            style={{ width: `${pctPelunasan}%` }}
+          />
+        </div>
+        <div className="flex justify-between text-[11px] text-slate-500 mt-2">
+          <span>Terbayar: <strong className="font-mono-num text-emerald-700">{formatRp(kpi.kewajiban_dialokasikan)}</strong></span>
+          <span>Sisa Piutang: <strong className="font-mono-num text-amber-700">{formatRp(kpi.total_piutang)}</strong></span>
+        </div>
+      </div>
+
       {/* Secondary KPI Strip (PRD §26.1 & §26.3 Transparency) */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="bg-white px-4 py-3 rounded-xl border border-slate-200/80">
+        <div className="kpi-card bg-white px-4 py-3 rounded-xl border border-slate-200/80">
           <div className="text-[11px] font-semibold text-slate-500">Kewajiban Dialokasikan</div>
           <div className="font-mono-num text-base font-bold text-emerald-800 mt-0.5">{formatRp(kpi.kewajiban_dialokasikan)}</div>
         </div>
-        <div className="bg-white px-4 py-3 rounded-xl border border-slate-200/80">
+        <div className="kpi-card bg-white px-4 py-3 rounded-xl border border-slate-200/80">
           <div className="text-[11px] font-semibold text-slate-500">Pembayaran Hari Ini</div>
           <div className="font-mono-num text-base font-bold text-slate-900 mt-0.5">{formatRp(kpi.pembayaran_hari_ini)}</div>
         </div>
-        <div className="bg-white px-4 py-3 rounded-xl border border-slate-200/80">
+        <div className="kpi-card bg-white px-4 py-3 rounded-xl border border-slate-200/80">
           <div className="text-[11px] font-semibold text-slate-500">Pembayaran Bulan Ini</div>
           <div className="font-mono-num text-base font-bold text-slate-900 mt-0.5">{formatRp(kpi.pembayaran_bulan_ini)}</div>
         </div>
-        <div className="bg-white px-4 py-3 rounded-xl border border-slate-200/80 flex items-center justify-between">
+        <div className="kpi-card bg-white px-4 py-3 rounded-xl border border-slate-200/80 flex items-center justify-between">
           <div>
             <div className="text-[11px] font-semibold text-slate-500">Siswa Aktif</div>
             <div className="font-mono-num text-base font-bold text-slate-900 mt-0.5">{kpi.jumlah_siswa_aktif}</div>
           </div>
           <Users className="w-5 h-5 text-emerald-600" />
         </div>
-        <div className="bg-white px-4 py-3 rounded-xl border border-slate-200/80 flex items-center justify-between">
+        <div className="kpi-card bg-white px-4 py-3 rounded-xl border border-slate-200/80 flex items-center justify-between">
           <div>
             <div className="text-[11px] font-semibold text-slate-500">Alumni Terdaftar</div>
             <div className="font-mono-num text-base font-bold text-slate-900 mt-0.5">{kpi.jumlah_alumni}</div>
@@ -278,11 +316,15 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
                   <th className="text-right px-4 py-2.5">Kas Masuk</th>
                   <th className="text-right px-4 py-2.5">Pengeluaran</th>
                   <th className="text-right px-4 py-2.5">Tunggakan</th>
+                  <th className="text-left px-4 py-2.5 w-36">Progres Lunas</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {unit_summary.map((u: any) => (
-                  <tr key={u.unit_id} className="hover:bg-slate-50">
+                {unit_summary.map((u: any) => {
+                  const unitTot = Number(u.penerimaan_kas || 0) + Number(u.tunggakan || 0);
+                  const unitPct = unitTot > 0 ? Math.min(100, Math.round((Number(u.penerimaan_kas || 0) / unitTot) * 100)) : 100;
+                  return (
+                  <tr key={u.unit_id} className="hover:bg-slate-50 transition-colors">
                     <td className="px-4 py-2.5">
                       <span className="font-mono-num text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded mr-2">
                         {u.kode}
@@ -293,8 +335,17 @@ export const DashboardPage: React.FC<Props> = ({ tahunAjaranId, units, onNavigat
                     <td className="px-4 py-2.5 text-right font-mono-num font-semibold text-emerald-700">{formatRp(u.penerimaan_kas)}</td>
                     <td className="px-4 py-2.5 text-right font-mono-num text-rose-700">{formatRp(u.pengeluaran)}</td>
                     <td className="px-4 py-2.5 text-right font-mono-num font-semibold text-amber-700">{formatRp(u.tunggakan)}</td>
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div className="progress-fill h-full rounded-full bg-emerald-600" style={{ width: `${unitPct}%` }} />
+                        </div>
+                        <span className="font-mono-num text-[10px] font-bold text-slate-600 w-8 text-right">{unitPct}%</span>
+                      </div>
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
